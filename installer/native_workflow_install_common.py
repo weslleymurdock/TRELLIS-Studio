@@ -77,7 +77,7 @@ def verify_packages(target, lock):
         raise ValueError(f'Missing or mismatched packages in {target}: {", ".join(missing)}')
 
 
-def install_packages(root, python, target, lock: Path):
+def install_packages(root, python, target, lock: Path, index=()):
     root = Path(root).resolve()
     target = safe_path(root, target)
     if target.exists():
@@ -91,6 +91,7 @@ def install_packages(root, python, target, lock: Path):
                    '--python', python, '--target', stage, '--only-binary', ':all:', '--no-deps']
         if '--hash=' in lock.read_text(encoding='utf-8'):
             command.append('--require-hashes')
+        command.extend(index)
         subprocess.run([*command, '-r', lock], cwd=root, check=True)
         verify_packages(stage, lock)
         stage.rename(target)

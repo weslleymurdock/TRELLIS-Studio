@@ -393,6 +393,7 @@
 !/installer/native_workflow_install_common.py
 !/installer/native_workflow_python.py
 !/installer/install_native_ultratex.py
+!/installer/install_native_birefnet.py
 !/installer/install_native_game_geometry.py
 !/installer/install_native_high_detail.py
 !/installer/native-ultratex-manifest.json
@@ -683,6 +684,7 @@
 !/tests/native_high_detail.py
 !/tests/asset_benchmark.py
 !/tests/generation_geometry.py
+!/tests/native_birefnet_linux.py
 !/tests/native_ultratex_memory.py
 !/tests/native_ultratex_projection_diagnostics.py
 !/tests/import_worker_status.py
@@ -823,6 +825,7 @@
 !/installer/pixal-hd-comfy-linux.json
 !/installer/requirements-pixal-hd-comfy-linux312.lock.txt
 !/installer/requirements-native-ultratex-linux312.lock.txt
+!/installer/requirements-native-birefnet-linux312.lock.txt
 !/installer/requirements-native-workflow-python-linux312.lock.txt
 !/split_comfy*.py
 !/pixal3d_comfy*.py
