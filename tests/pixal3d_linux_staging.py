@@ -69,6 +69,63 @@ class LinuxStaging(TestCase):
         self.assertIn('av-18.1.1-', next(row for row in rows if row.startswith('av @ ')))
 
 
+class LinuxFullInstall(TestCase):
+    def setUp(self):
+        data = self.enterContext(TemporaryDirectory())
+        self.root = Path(data)
+        self.runtime = self.root / 'models' / 'pixal3d'
+        (self.root / '.tools' / 'uv').mkdir(parents=True)
+        (self.root / '.tools' / 'uv' / 'uv').touch()
+        (self.root / 'engine' / 'o-voxel' / 'o_voxel').mkdir(parents=True)
+        (self.root / 'engine' / 'o-voxel' / 'o_voxel' / 'uvraster.py').touch()
+        self.manifest = {
+            'comfy': {'commit': 'abc', 'sha256': 'a' * 64, 'bytes': 1},
+            'weights_revision': 'rev',
+            'weights': [{'path': 'diffusion_models/model.safetensors', 'bytes': 1, 'sha256': 'b' * 64}],
+            'single_image_weights': [],
+            'face_detector': {'path': 'face/detector.onnx', 'bytes': 1, 'sha256': 'c' * 64},
+        }
+        self.enterContext(patch.multiple(setup, ROOT=self.root, RUNTIME=self.runtime))
+        self.enterContext(patch.object(setup.sys, 'platform', 'linux'))
+        self.enterContext(patch.object(setup.sys, 'version_info', (3, 11, 18)))
+        self.enterContext(patch.object(setup.platform, 'machine', return_value='x86_64'))
+        self.enterContext(patch.object(setup.os, 'name', 'posix'))
+
+    def test_linux_supported_gate(self):
+        self.assertTrue(setup.linux_supported())
+        with patch.object(setup.platform, 'machine', return_value='aarch64'):
+            self.assertFalse(setup.linux_supported())
+
+    def test_full_install_writes_receipt_after_verification(self):
+        with patch.object(setup, 'load_manifest', return_value=self.manifest), \
+                patch.object(setup, 'dinov3_accepted', return_value=True), \
+                patch.object(setup, 'install_source') as source, \
+                patch.object(setup, 'obtain') as obtain, \
+                patch.object(setup, 'install_dependencies') as deps, \
+                patch.object(setup, 'verify_runtime') as verify, \
+                patch.object(setup.sys, 'argv', ['pixal3d_setup.py']):
+            setup.main()
+        source.assert_called_once()
+        deps.assert_called_once_with(None, linux=True)
+        verify.assert_called_once_with(False)
+        self.assertEqual(obtain.call_count, 2)  # one weight plus the face detector
+        receipt = json.loads((self.runtime / 'verified.json').read_text())
+        self.assertEqual(receipt, {'schema': 1, 'source_sha256': 'a' * 64,
+                                   'model_revision': 'rev'})
+
+    def test_no_receipt_when_verification_fails(self):
+        with patch.object(setup, 'load_manifest', return_value=self.manifest), \
+                patch.object(setup, 'dinov3_accepted', return_value=True), \
+                patch.object(setup, 'install_source'), \
+                patch.object(setup, 'obtain'), \
+                patch.object(setup, 'install_dependencies'), \
+                patch.object(setup, 'verify_runtime', side_effect=RuntimeError('boom')), \
+                patch.object(setup.sys, 'argv', ['pixal3d_setup.py']):
+            with self.assertRaisesRegex(RuntimeError, 'boom'):
+                setup.main()
+        self.assertFalse((self.runtime / 'verified.json').exists())
+
+
 class ChildBootstrap(TestCase):
     def test_child_keeps_comfy_directory_after_importing_comfy_options(self):
         """Reach the actual main.py entry point, stopping before server or GPU."""

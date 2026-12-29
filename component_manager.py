@@ -58,9 +58,9 @@ LINUX_INSTALL_FLAGS = {
     'hi3d_comfy_lowpoly_1024': ('--with-hi3d',),
     'direct3d_max_detail': ('--with-direct3d',), 'direct3d_multiview': ('--with-direct3d',),
     'direct3d_low_poly': ('--with-direct3d',), 'direct3d_low_vram': ('--with-direct3d',),
-    'high_detail_pixal3d_multiview': ('--with-pixal-comfy-hd',),
-    'high_detail_pixal3d_turnaround': ('--with-pixal-comfy-hd',),
-    'game_asset_pixal3d_multiview': ('--with-pixal-comfy-hd',),
+    'high_detail_pixal3d_multiview': ('--with-pixal-native', '--with-pixal-comfy-hd'),
+    'high_detail_pixal3d_turnaround': ('--with-pixal-native', '--with-pixal-comfy-hd'),
+    'game_asset_pixal3d_multiview': ('--with-pixal-native', '--with-pixal-comfy-hd'),
     'high_detail_native': ('--with-pixal-comfy-hd',),
     'game_asset_character_part': ('--with-hi3d',),
 }
@@ -141,6 +141,8 @@ def launch_linux(root, component):
     flags = list(LINUX_INSTALL_FLAGS[component])
     if flags and _recorded_license(root, 'hi3d'):
         flags.append('--accept-hi3d-licenses')
+    if flags and _recorded_license(root, 'dinov3'):
+        flags.append('--accept-dinov3-license')
     logs = root / 'logs'; logs.mkdir(exist_ok=True)
     with open(logs / 'component-install-linux.log', 'ab') as log:
         return subprocess.Popen(['bash', str(script), '--no-launch', *flags], cwd=root,

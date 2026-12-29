@@ -24,10 +24,14 @@ def setup_hint(kind='multiview'):
             'face': "Run Install Pixal3D.cmd --face-only to enable face reprojection.",
             'single': "Run Install Pixal3D.cmd --single-image to enable single-image Pixal3D.",
         }.get(kind, "Run Install Pixal3D.cmd to enable Pixal3D.")
-    return ("Native Pixal3D is not provisioned on Linux. Run ./auto-diagnose.sh or "
-            "./install-studio.sh --with-pixal-comfy-hd on the host to install the "
-            "Pixal3D Comfy weights (geometry-only on Linux; texture VAE and MoGe "
-            "are not provisioned).")
+    return {
+        'face': ("Face reprojection is not provisioned on Linux. Run "
+                 "./install-studio.sh --with-pixal-native on the host."),
+        'single': ("Single-image Pixal3D weights are not provisioned on Linux. Run "
+                   ".venv/bin/python pixal3d_setup.py --single-image on the host."),
+    }.get(kind, "Native Pixal3D is not provisioned on Linux. Run ./auto-diagnose.sh or "
+            "./install-studio.sh --with-pixal-native on the host to download and "
+            "verify the native Pixal3D runtime and weights.")
 
 
 FACE_SETUP_HINT = setup_hint('face')

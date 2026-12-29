@@ -27,13 +27,23 @@ class LinuxInstall(unittest.TestCase):
             launch_linux(self.root, component)
         return spawn.call_args
 
-    def test_pixal_profile_maps_to_comfy_hd_installer_without_license_acceptance(self):
+    def test_pixal_profile_maps_to_native_installer_without_license_acceptance(self):
         args, kwargs = self.launch('high_detail_pixal3d_turnaround')
         command = args[0]
         self.assertEqual(command[:3], ['bash', str(self.root / 'install-studio.sh'), '--no-launch'])
+        self.assertIn('--with-pixal-native', command)
         self.assertIn('--with-pixal-comfy-hd', command)
         self.assertNotIn('--accept-hi3d-licenses', command)
+        self.assertNotIn('--accept-dinov3-license', command)
         self.assertNotIn('shell', kwargs)
+
+    def test_recorded_dinov3_acceptance_is_forwarded_not_invented(self):
+        config = self.root / 'config'; config.mkdir()
+        (config / 'component-install.json').write_text(json.dumps(
+            {'schema': 1, 'licenses': {'dinov3': '2026-12-29T00:00:00Z'}}))
+        command = self.launch('high_detail_pixal3d_turnaround').args[0]
+        self.assertIn('--accept-dinov3-license', command)
+        self.assertNotIn('--accept-hi3d-licenses', command)
 
     def test_recorded_host_license_acceptance_is_forwarded_not_invented(self):
         config = self.root / 'config'; config.mkdir()
@@ -52,7 +62,9 @@ class LinuxInstall(unittest.TestCase):
         for kind in ('multiview', 'single', 'face'):
             hint = pixal3d_runtime.setup_hint(kind)
             self.assertNotIn('.cmd', hint)
-            self.assertIn('auto-diagnose.sh', hint)
+        self.assertIn('auto-diagnose.sh', pixal3d_runtime.setup_hint('multiview'))
+        self.assertIn('--with-pixal-native', pixal3d_runtime.setup_hint('multiview'))
+        self.assertIn('--single-image', pixal3d_runtime.setup_hint('single'))
 
 
 if __name__ == '__main__':

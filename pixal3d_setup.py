@@ -144,6 +144,21 @@ def prepare_linux_runtime(manifest, local_assets=None):
     print('Pixal3D source and dependencies staged. No model weights or capability receipt written.', flush=True)
 
 
+def linux_supported():
+    """Native Pixal3D on Linux requires x86_64 and Studio CPython 3.11."""
+    return (sys.platform == 'linux' and platform.machine() == 'x86_64'
+            and sys.implementation.name == 'cpython' and sys.version_info[:2] == (3, 11))
+
+
+def dinov3_accepted():
+    """True only when DINOv3 acceptance was already recorded on this host."""
+    try:
+        from component_install_state import license_state
+        return bool(license_state(ROOT, ('dinov3',)).get('accepted'))
+    except Exception:
+        return False
+
+
 def verify_runtime(single_image=False):
     check = '--check-single-image-runtime' if single_image else '--check-runtime'
     subprocess.run([sys.executable, '-B', '-u', str(ROOT / 'pixal3d_worker.py'), check], cwd=ROOT, check=True)
@@ -177,7 +192,12 @@ def main():
                           face['bytes'] + sum(entry['bytes'] for entry in entries)},
                          indent=2))
         return
-    if os.name != 'nt' or sys.maxsize <= 2**32:
+    linux = linux_supported()
+    if os.name != 'nt' and not linux:
+        raise RuntimeError(
+            'This Pixal3D installer targets 64-bit Windows or Linux x86_64 '
+            'with Studio CPython 3.11.')
+    if os.name == 'nt' and sys.maxsize <= 2**32:
         raise RuntimeError('This Pixal3D installer targets 64-bit Windows.')
     if args.face_only:
         obtain(face, face_path)
@@ -195,13 +215,19 @@ def main():
             raise RuntimeError(f"Checksum mismatch: {face['path']}")
         verify_runtime(args.single_image)
         return
-    allow_download = args.accept_dinov3_license or args.reuse_assets is None
+    if linux and not (ROOT / '.tools' / 'uv' / 'uv').is_file():
+        raise RuntimeError('Install the base Linux Studio tools first to provision uv and Python.')
+    already_accepted = dinov3_accepted()
+    allow_download = args.accept_dinov3_license or already_accepted or args.reuse_assets is None
+    if allow_download and not args.accept_dinov3_license and already_accepted:
+        # Acceptance was already recorded on this host; never invent it here.
+        args.accept_dinov3_license = True
     if allow_download and not args.accept_dinov3_license:
         print('Pixal3D uses DINOv3. Read licenses/DINOv3-LICENSE.md and its use restrictions.')
         if input('After reading it, type ACCEPT to accept the DINOv3 license: ').strip().casefold() != 'accept':
             raise RuntimeError('Installation skipped.')
         args.accept_dinov3_license = True
-    if args.accept_dinov3_license:
+    if args.accept_dinov3_license and not already_accepted:
         from component_install_state import record_acceptance
         record_acceptance(ROOT, 'dinov3', accepted=True)
     if not (ROOT / 'engine' / 'o-voxel' / 'o_voxel' / 'uvraster.py').is_file():
@@ -218,7 +244,7 @@ def main():
     local_face = local_assets / 'models' / face['path'] if local_assets else None
     if allow_download or face_path.is_file() or (local_face and local_face.is_file()):
         obtain(face, face_path, local_face, allow_download)
-    install_dependencies(local_assets)
+    install_dependencies(local_assets, linux=linux)
     verify_runtime(args.single_image)
     write(RUNTIME / 'verified.json', {
         'schema': 1,

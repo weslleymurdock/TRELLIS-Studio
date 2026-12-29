@@ -27,12 +27,14 @@ RIG_ONLY=false
 WITH_HI3D=false
 WITH_PIXAL_COMFY=false
 WITH_PIXAL_COMFY_HD=false
+WITH_PIXAL_NATIVE=false
 WITH_DIRECT3D=false
 ACCEPT_HI3D_LICENSES=false
 
 usage() {
     echo "  --with-pixal-comfy     Add High Detail · Pixal3D Four-view turnaround using the Hi3D engine."
     echo "  --with-pixal-comfy-hd  Also add the High Detail multiview GGUF refiner."
+    echo "  --with-pixal-native    Add native Pixal3D (four-view turnaround) with verified downloads."
     echo "  --with-direct3d  Add the four Direct3D V3 profiles using the managed Hi3D engine."
     echo "Usage: $0 [--skip-rig] [--no-launch] [--plan] [--verify-only] [--accept-dinov3-license] [--workshop-only] [--rig-only] [--with-hi3d] [--accept-hi3d-licenses]"
     exit 1
@@ -51,6 +53,7 @@ while [[ $# -gt 0 ]]; do
         --with-pixal-comfy) WITH_PIXAL_COMFY=true; WITH_HI3D=true; shift ;;
         --with-pixal-comfy-hd) WITH_PIXAL_COMFY_HD=true; WITH_PIXAL_COMFY=true; WITH_HI3D=true; shift ;;
         --with-direct3d) WITH_DIRECT3D=true; WITH_HI3D=true; shift ;;
+        --with-pixal-native) WITH_PIXAL_NATIVE=true; shift ;;
         --accept-hi3d-licenses) ACCEPT_HI3D_LICENSES=true; shift ;;
         --with-kimodo) echo "Kimodo is not supported on Linux yet." >&2; exit 1 ;;
         *) echo "Unknown option: $1"; usage ;;
@@ -178,6 +181,13 @@ if [ "$WITH_PIXAL_COMFY" = true ]; then
     [ "$VERIFY_ONLY" = true ] && PIXAL_ARGS+=("--verify-only")
     [ "$ACCEPT_HI3D_LICENSES" = true ] && PIXAL_ARGS+=("--accept-model-licenses")
     "$ROOT/.venv/bin/python" -I -B "${PIXAL_ARGS[@]}"
+fi
+
+if [ "$WITH_PIXAL_NATIVE" = true ]; then
+    PIXAL_NATIVE_ARGS=("$ROOT/pixal3d_setup.py")
+    [ "$VERIFY_ONLY" = true ] && PIXAL_NATIVE_ARGS+=(--verify-only)
+    [ "$ACCEPT_DINOV3_LICENSE" = true ] && PIXAL_NATIVE_ARGS+=(--accept-dinov3-license)
+    "$ROOT/.venv/bin/python" -I -B "${PIXAL_NATIVE_ARGS[@]}"
 fi
 
 # Launch
