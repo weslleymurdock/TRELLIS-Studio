@@ -1,12 +1,23 @@
-"""Provision the Windows High Detail GGUF workflow without a ComfyUI host."""
+"""Provision the native High Detail GGUF workflow without a ComfyUI host.
+
+Windows uses the pinned CPython 3.11 CUDA wheels. Linux reuses the isolated
+CPython 3.12 GGUF refiner environment provisioned by --with-pixal-comfy-hd
+(same verified CUDA extension set) and only adds the portable pipeline
+package plus config/native-high-detail.json in this checkout.
+"""
 
 import hashlib
 import importlib.metadata
 import json
+import os
 from pathlib import Path
+import platform
+import sys
 import shutil
 import subprocess
 from tempfile import NamedTemporaryFile, TemporaryDirectory
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 from installer.native_workflow_install_common import (
     fetch_asset, install_packages, safe_path, verify_asset, verify_packages,
@@ -317,3 +328,180 @@ def install(root: Path, *, dino_directory=DINO):
     finally:
         pending.unlink(missing_ok=True)
     return config
+
+
+def _linux_hd_environment(root):
+    """Return (python, cuda folder, site-packages) of the Linux GGUF refiner."""
+    if sys.platform != 'linux' or platform.machine() != 'x86_64':
+        raise ValueError('Native High Detail on Linux requires Linux x86_64.')
+    from installer.install_pixal_comfy_linux import hd_runtime
+    try:
+        config = hd_runtime(root)
+        python = Path(config['python'])
+        folder = python.parents[1]
+        return python, Path(config['deps'][0]), folder / 'venv/lib/python3.12/site-packages'
+    except ValueError:
+        # A fork checkout may share model folders with production through
+        # symlinks, which hd_runtime's install-path guard rejects. Resolve
+        # the same receipt-verified environment read-only in that case.
+        from installer.install_pixal_comfy_linux import LOCK, NATIVE, PINNED_PYTHON, RUNTIME
+        from installer.setup import digest
+        fingerprint = hashlib.sha256(
+            (digest(root / LOCK) + digest(root / NATIVE) + PINNED_PYTHON).encode()).hexdigest()
+        folder = root / RUNTIME / ('linux312-' + fingerprint[:16])
+        try:
+            receipt = json.loads((folder / 'ready.json').read_text(encoding='utf-8'))
+        except (OSError, ValueError) as error:
+            raise ValueError(
+                'Install the Linux GGUF refiner first: '
+                './install-studio.sh --with-pixal-comfy-hd') from error
+        python = folder / 'venv/bin/python'
+        packs = root / RUNTIME / 'custom_nodes'
+        if (receipt != {'schema': 1, 'environment': fingerprint} or not python.is_file()
+                or not (folder / 'cuda').is_dir()
+                or any(not (packs / name / 'nodes.py').is_file()
+                       for name in ('ComfyUI-Trellis2-GGUF', 'ComfyUI-GGUF'))):
+            raise ValueError(
+                'Install the Linux GGUF refiner first: '
+                './install-studio.sh --with-pixal-comfy-hd')
+        return python, folder / 'cuda', folder / 'venv/lib/python3.12/site-packages'
+
+
+def _linux_config(root):
+    _, cuda, site = _linux_hd_environment(root)
+    def relative(path):
+        return '../' + Path(path).relative_to(root).as_posix()
+    return {
+        'schema': 1,
+        'package': relative(root / PACKAGE),
+        'models': relative(root / WEIGHTS),
+        'dinov3': relative(root / DINO),
+        'u2net': '../models/rembg',
+        'python_paths': [relative(cuda), relative(site)],
+        'environment': {'TRITON_CACHE_DIR': relative(root / RUNTIME / 'triton-cache')},
+    }
+
+
+def _install_package(root, spec):
+    """Download and prepare only the portable pipeline package (verified)."""
+    package = safe_path(root, PACKAGE)
+    if package.exists():
+        _package_receipt(package)
+        return
+    archive = fetch_asset(root, spec['pipeline'], DOWNLOADS / 'pipeline.zip')
+    quant_archive = fetch_asset(root, spec['quantization'], DOWNLOADS / 'quantization.zip')
+    package.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(prefix='.hd-sources-', dir=package.parent) as temporary:
+        stage = Path(temporary)
+        pipeline_source = stage / 'pipeline'
+        quant = stage / 'quantization'
+        extract(archive, pipeline_source, strip_root=True)
+        extract(quant_archive, quant, strip_root=True)
+        prepare_portable_package(pipeline_source, quant, package)
+        _package_receipt(package)
+
+
+def _verify_linux_weights(root, spec):
+    """Verify pinned weights in place; shared model folders are never rewritten."""
+    mask, dino = _foundation_weights()
+    verify_asset(root / 'models/rembg/u2net.onnx', mask)
+    for entry in dino:
+        verify_asset(root / DINO / Path(entry['path']).name, entry)
+    for entry in spec['assets']:
+        verify_asset(root / entry['path'], entry)
+
+
+def _smoke_linux(root, python, config):
+    _runtime(config)
+    script = """
+import sys
+sys.path.insert(0, sys.argv[1])
+from native_high_detail import _bind_dino_checkpoint, _configure, _runtime
+from pathlib import Path
+import tempfile
+runtime = _runtime(sys.argv[2])
+with tempfile.TemporaryDirectory(prefix='studio-hd-smoke-') as temporary:
+    _configure(runtime, 'xformers', Path(temporary))
+    import torch
+    import _nvdiffrast_c
+    import cumesh
+    import gguf
+    import pymeshlab
+    from meshlib import mrmeshnumpy, mrmeshpy
+    from rembg import remove
+    from transformers import DINOv3ViTConfig
+    from trellis2_gguf.pipelines.trellis2_image_to_3d import Trellis2ImageTo3DPipeline
+    assert sys.version_info[:2] == (3, 12)
+    assert torch.cuda.is_available(), 'CUDA is unavailable to the Linux High Detail runtime.'
+    assert callable(cumesh.remeshing.reconstruct_mesh_dc_quad)
+    pipeline = Trellis2ImageTo3DPipeline.from_pretrained(
+        str(runtime['models'] / 'Trellis2'), keep_models_loaded=False,
+        enable_gguf=True, gguf_quant='Q4_K_M', isPixal3D=False)
+    _bind_dino_checkpoint(pipeline, runtime)
+    model = Path(pipeline._pretrained_args['image_cond_model']['args']['model_name'])
+    assert model == runtime['dinov3']
+    DINOv3ViTConfig.from_json_file(model / 'config.json')
+    print('Native High Detail Linux runtime verified on', torch.cuda.get_device_name(0))
+"""
+    subprocess.run([python, '-I', '-B', '-c', script, INSTALLER.parent, config],
+                   cwd=root, check=True, timeout=600)
+
+
+def verify_linux(root: Path):
+    """Verify the Linux native High Detail package, weights, and imports."""
+    root = Path(root).resolve(strict=True)
+    python, _, _ = _linux_hd_environment(root)
+    config = safe_path(root, CONFIG)
+    runtime = _runtime(config)
+    _package_receipt(runtime['package'])
+    _verify_linux_weights(root, _manifest())
+    _smoke_linux(root, python, config)
+    return config
+
+
+def install_linux(root: Path):
+    """Provision native High Detail on Linux, reusing the GGUF refiner env."""
+    root = Path(root).resolve(strict=True)
+    ensure_gguf_canvas(root)
+    python, _, _ = _linux_hd_environment(root)
+    config = safe_path(root, CONFIG)
+    selected = _linux_config(root)
+    if config.exists() and json.loads(config.read_text(encoding='utf-8-sig')) != selected:
+        # An existing administrator configuration owns its paths.
+        return verify_linux(root)
+    spec = _manifest()
+    _install_package(root, spec)
+    _verify_linux_weights(root, spec)
+    config.parent.mkdir(parents=True, exist_ok=True)
+    with NamedTemporaryFile(mode='w', encoding='utf-8', dir=config.parent,
+                            prefix='.native-hd-', suffix='.json', delete=False) as stream:
+        pending = Path(stream.name)
+        json.dump(selected, stream, indent=2)
+        stream.write('\n')
+    try:
+        _smoke_linux(root, python, pending)
+        if not config.exists():
+            pending.rename(config)
+    finally:
+        pending.unlink(missing_ok=True)
+    print('Native High Detail Linux runtime is ready.', flush=True)
+    return config
+
+
+def main():
+    import argparse
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--root', type=Path, default=INSTALLER.parent)
+    parser.add_argument('--verify-only', action='store_true')
+    args = parser.parse_args()
+    root = args.root.resolve(strict=True)
+    if sys.platform == 'linux':
+        verify_linux(root) if args.verify_only else install_linux(root)
+    elif os.name == 'nt':
+        verify(root) if args.verify_only else install(root)
+    else:
+        parser.exit(1, 'Native High Detail requires Windows x64 or Linux x86_64.\n')
+
+
+if __name__ == '__main__':
+    main()

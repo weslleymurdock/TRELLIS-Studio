@@ -515,7 +515,11 @@ def _generate_pixal_multiview(work, settings, progress, *, start=8, span=33):
         request = scratch / 'request.json'
         request.write_text(json.dumps(settings), encoding='utf-8')
         output = scratch / 'geometry.npz'
-        command = [sys.executable, '-B', '-u', str(ROOT / 'pixal3d_worker.py'), '--geometry-only',
+        # Pixal3D geometry is provisioned for the Studio interpreter; the
+        # Linux High Detail worker itself runs in the GGUF interpreter.
+        studio_python = ROOT / '.venv/bin/python'
+        geometry_python = str(studio_python) if os.name != 'nt' and studio_python.is_file() else sys.executable
+        command = [geometry_python, '-B', '-u', str(ROOT / 'pixal3d_worker.py'), '--geometry-only',
                    str(work), str(request), str(output)]
         with subprocess.Popen(command, cwd=scratch, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                               text=True, encoding='utf-8', errors='replace',

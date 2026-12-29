@@ -548,6 +548,19 @@ def launch_worker(folder, script, source_id=None, *, requad_archive=None):
             executable = str(worker_python(ROOT))
         except (ValueError, OSError) as error:
             raise OSError('Repair the native texture runtime before generating reference images.') from error
+    if script == 'worker.py' and os.name != 'nt':
+        # Native High Detail runs in the isolated Linux GGUF interpreter
+        # (CPython 3.12 + pinned CUDA extensions), like the HD refiner.
+        try:
+            job_settings = json.loads((folder / 'settings.json').read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            job_settings = {}
+        if job_settings.get('workflow_id') == 'high_detail_native':
+            try:
+                from installer.install_native_high_detail import _linux_hd_environment
+                executable = str(_linux_hd_environment(ROOT)[0])
+            except (ValueError, OSError) as error:
+                raise OSError('Repair the native High Detail runtime before generating.') from error
     arguments = [executable, '-u', str(ROOT/script), str(folder)]
     if script in ('image_clay_job.py', 'image_views_job.py'):
         arguments = [executable, '-I', '-B', '-u', str(ROOT/script), str(folder)]
