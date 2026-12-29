@@ -158,9 +158,9 @@ class ComponentStateTests(unittest.TestCase):
                        multiview_texture_capability=lambda:dict(available=False,reason='missing'),
                        ultratex_texture_capability=lambda:dict(available=False,reason='missing'))
             queried = []
-            def capability(key, texture_method):
-                queried.append((key, texture_method))
-                return {'available': key == 'high_detail_native'}
+            def capability(key, backend=None, texture_method=None, *, view_mode='single'):
+                queried.append((key, backend, texture_method, view_mode))
+                return {'available': key == 'high_detail_native' and view_mode == 'single'}
             scope['workflow_capability'] = capability
             topos=SimpleNamespace(capability=lambda:dict(available=True))
             kimodo=SimpleNamespace(public_status=lambda _:dict(ready=True))
@@ -171,7 +171,14 @@ class ComponentStateTests(unittest.TestCase):
                 result=scope['installation_observations']()
             self.assertTrue(result['high_detail_native']['ready'])
             self.assertFalse(result['game_asset_pixal3d_multiview']['ready'])
-            self.assertEqual(set(queried), {(key, 'ultratex') for key in state.PROFILE_OPTIONS})
+            # Native multiview profile IDs are observed through the native
+            # preset the generation form runs, never the Comfy recipe that
+            # shares the ID, so Review components matches the form gate.
+            expected = {(key, None, 'ultratex', 'single') for key in state.PROFILE_OPTIONS
+                        if key not in NATIVE_MULTIVIEW_PROFILES}
+            expected |= {(preset, 'pixal3d', 'ultratex', 'multi')
+                         for preset in NATIVE_MULTIVIEW_PROFILES.values()}
+            self.assertEqual(set(queried), expected)
             self.assertTrue(result['topos']['ready'])
             self.assertTrue(result['kimodo']['ready'])
             self.assertFalse(result['unimate']['ready'])

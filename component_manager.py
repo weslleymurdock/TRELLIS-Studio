@@ -1,7 +1,10 @@
 """Global component inventory and explicit, host-local installation handoff.
 
-No endpoint accepts a command, path, license acceptance or download URL. Native
-installation remains owned by the guided Windows launcher and its idle/lock checks.
+No endpoint accepts a command, path, license acceptance or download URL.
+Installation remains owned by the host installer: the guided Windows launcher
+on Windows, and install-studio.sh on Linux. License terms are never accepted
+by this panel; on Linux the Hi3D license flag is passed only when acceptance
+was already recorded on the host.
 """
 import ipaddress
 import json
@@ -43,6 +46,24 @@ PUBLIC_REASONS = {
 HOST_HELP = ('Component installation runs on the computer hosting Studio. Open Repair or resume components '
              'from its Windows Start menu. Close Studio using its tray before changing installed components. '
              'Model terms are reviewed in the Windows launcher; this panel does not accept them for you.')
+LINUX_HOST_HELP = ('Component installation runs on the computer hosting Studio through install-studio.sh. '
+                   'Downloads report progress here. Model terms are never accepted by this panel: if terms '
+                   'were not already accepted on the host, run ./auto-diagnose.sh there first.')
+# Component -> install-studio.sh flags. Components absent here are not
+# provisionable on Linux yet and fail closed with an explicit message.
+LINUX_INSTALL_FLAGS = {
+    'workshop': (), 'animations': (), 'blender': (), 'unirig': (),
+    'hi3d': ('--with-hi3d',),
+    'hi3d_comfy_1024': ('--with-hi3d',), 'hi3d_comfy_1536': ('--with-hi3d',),
+    'hi3d_comfy_lowpoly_1024': ('--with-hi3d',),
+    'direct3d_max_detail': ('--with-direct3d',), 'direct3d_multiview': ('--with-direct3d',),
+    'direct3d_low_poly': ('--with-direct3d',), 'direct3d_low_vram': ('--with-direct3d',),
+    'high_detail_pixal3d_multiview': ('--with-pixal-comfy-hd',),
+    'high_detail_pixal3d_turnaround': ('--with-pixal-comfy-hd',),
+    'game_asset_pixal3d_multiview': ('--with-pixal-comfy-hd',),
+    'high_detail_native': ('--with-pixal-comfy-hd',),
+    'game_asset_character_part': ('--with-hi3d',),
+}
 
 
 class ComponentError(ValueError):
@@ -93,8 +114,46 @@ def launch_windows(root, component):
     return process
 
 
+def _recorded_license(root, key):
+    try:
+        receipt = json.loads((Path(root) / 'config/component-install.json').read_text(encoding='utf-8-sig'))
+    except (OSError, ValueError):
+        return False
+    licenses = receipt.get('licenses') if isinstance(receipt, dict) else None
+    return isinstance(licenses, dict) and bool(licenses.get(key))
+
+
+def launch_linux(root, component):
+    """Start the host Linux installer for one allowlisted component.
+
+    No shell string, no download URL and no license acceptance: stdin is
+    closed so any terms prompt fails closed, and the Hi3D license flag is
+    forwarded only when acceptance is already recorded on the host.
+    """
+    root = Path(root)
+    script = root / 'install-studio.sh'
+    if os.name == 'nt' or not script.is_file():
+        raise ComponentError('Use the guided Windows Setup on the computer hosting Studio.', 409)
+    if component not in LINUX_INSTALL_FLAGS:
+        raise ComponentError(
+            'This component is not provisionable on Linux yet. Run ./auto-diagnose.sh '
+            'on the host for the current Linux component list.', 409)
+    flags = list(LINUX_INSTALL_FLAGS[component])
+    if flags and _recorded_license(root, 'hi3d'):
+        flags.append('--accept-hi3d-licenses')
+    logs = root / 'logs'; logs.mkdir(exist_ok=True)
+    with open(logs / 'component-install-linux.log', 'ab') as log:
+        return subprocess.Popen(['bash', str(script), '--no-launch', *flags], cwd=root,
+                                stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+                                start_new_session=True)
+
+
+def launch_host(root, component):
+    return launch_windows(root, component) if os.name == 'nt' else launch_linux(root, component)
+
+
 class ComponentManager:
-    def __init__(self, root, *, busy=lambda: False, reader=inventory, launcher=launch_windows, observations=None):
+    def __init__(self, root, *, busy=lambda: False, reader=inventory, launcher=launch_host, observations=None):
         self.root = Path(root).resolve()
         self.busy = busy
         self.reader = reader
@@ -128,8 +187,12 @@ class ComponentManager:
         running = bool(self.process is not None and self.process.poll() is None)
         if self.handoff:
             document['handoff'] = {**self.handoff, 'state': 'opened' if running else 'closed'}
-        document.update(version=1, can_manage=can_manage, local_actions=local_actions and os.name == 'nt',
-                        busy=bool(self.busy()), host_help=HOST_HELP, checked_at=time.time())
+        document.update(version=1, can_manage=can_manage,
+                        local_actions=bool(local_actions and (os.name == 'nt'
+                                           or (self.root / 'install-studio.sh').is_file())),
+                        busy=bool(self.busy()),
+                        host_help=HOST_HELP if os.name == 'nt' else LINUX_HOST_HELP,
+                        checked_at=time.time())
         return document
 
     def rescan(self, *, can_manage, local_actions=False):
@@ -147,15 +210,15 @@ class ComponentManager:
         if not isinstance(component, str) or component not in COMPONENTS or action not in ('install', 'repair', 'resume'):
             raise ComponentError('Unknown component or installation action.')
         if not local_actions:
-            raise ComponentError(HOST_HELP, 409)
+            raise ComponentError(HOST_HELP if os.name == 'nt' else LINUX_HOST_HELP, 409)
         with self.lock:
             if self.busy():
                 raise ComponentError('Wait for queued generations, exports and other Studio operations to finish before preparing an installation.', 409)
             if self.process is not None and self.process.poll() is None:
-                raise ComponentError('The native component review is already open. Continue in its Windows window.', 409)
+                raise ComponentError('A component installation is already running. Wait for it to finish.', 409)
             self.process = self.launcher(self.root, component)
             self.handoff = dict(component_id=component, action=action, opened_at=time.time(),
-                                message='Native review opened. Follow its instructions and review any model terms there. No license was accepted by this panel.')
+                                message='Host installer started. Download progress appears here; no license was accepted by this panel.')
         return self.snapshot(can_manage=can_manage, local_actions=local_actions)
 
     def experimental(self, payload, *, can_manage):

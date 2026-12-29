@@ -187,7 +187,11 @@ def worker_python(runtime_root):
                 r'^\s*(?:version_info|version)\s*=\s*3\.12(?:\.|\s|$)', version, re.MULTILINE):
             raise ValueError('The clay generator needs the installed native Python 3.12 texture runtime.')
     except OSError as error:
-        raise ValueError('Install the native GPU texture runtime to create clay references.') from error
+        raise ValueError(
+            'Install the native GPU texture runtime to create clay references.' if os.name == 'nt' else
+            'The native GPU texture runtime is not provisioned on Linux, so reference '
+            'views cannot be generated here. Add matching views manually or use a '
+            'turnaround sheet.') from error
     return executable
 
 

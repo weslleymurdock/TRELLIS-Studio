@@ -428,7 +428,7 @@ def components():
         except (OSError,ValueError): runtime={}
         unirig = runtime.get('unirig') if isinstance(runtime, dict) else None
         if not isinstance(unirig, dict):
-            unirig = dict(ready=False, message='Run Open TRELLIS.cmd to check UniRig.')
+            unirig = dict(ready=False, message='Run Open TRELLIS.cmd to check UniRig.' if os.name == 'nt' else 'Run ./auto-diagnose.sh on the host to check UniRig.')
     if message := guided_install_failure('unirig', runtime_ready=unirig.get('ready') is True,
                                          runtime_reason=unirig.get('message', '')):
         unirig=dict(ready=False,message=message)
@@ -447,8 +447,9 @@ def rig_capability():
         problems.append('Blender is not ready.')
         if sys.platform == 'darwin':
             problems.append('Configure TRELLIS_BLENDER before rigging.')
-    if problems and os.name == 'nt':
-        problems.append('Run Open TRELLIS.cmd and check its diagnostic log.')
+    if problems:
+        problems.append('Run Open TRELLIS.cmd and check its diagnostic log.' if os.name == 'nt'
+                        else 'Run ./auto-diagnose.sh on the host and check its diagnostic output.')
     return dict(available=not problems, reason=' '.join(problems))
 
 
@@ -466,8 +467,18 @@ def installation_observations():
             observations[identifier] = dict(ready=False, reason='The installed component metadata could not be verified.')
 
     from component_install_state import PROFILE_OPTIONS
+    from generation_profiles import NATIVE_MULTIVIEW_PROFILES
     for profile_id in PROFILE_OPTIONS:
-        observe(profile_id, lambda key=profile_id: workflow_capability(key, texture_method='ultratex'), 'available')
+        if profile_id in NATIVE_MULTIVIEW_PROFILES:
+            # These profile IDs are shared with the Comfy recipes, but the
+            # built-in profiles run the native preset. Observe the same
+            # capability the generation form gates on, so Review components
+            # can never report Ready while the form is blocked.
+            preset = NATIVE_MULTIVIEW_PROFILES[profile_id]
+            observe(profile_id, lambda preset=preset: workflow_capability(
+                preset, 'pixal3d', 'ultratex', view_mode='multi'), 'available')
+        else:
+            observe(profile_id, lambda key=profile_id: workflow_capability(key, texture_method='ultratex'), 'available')
     try:
         import sys
         if sys.platform == 'darwin':

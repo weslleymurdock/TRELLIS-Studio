@@ -3,6 +3,7 @@ import hashlib
 import json
 import math
 import os
+import sys
 from pathlib import Path
 
 from studio_model_assets import model_asset_path
@@ -16,8 +17,21 @@ VIEW_FILES = {
 CAMERA_RADIUS = 3.1192
 CAMERA_FOV = math.radians(20)
 TURNAROUND_RECIPE = 'turnaround_1536_v1'
-FACE_SETUP_HINT = "Run Install Pixal3D.cmd --face-only to enable face reprojection."
-SINGLE_IMAGE_SETUP_HINT = "Run Install Pixal3D.cmd --single-image to enable single-image Pixal3D."
+def setup_hint(kind='multiview'):
+    """Platform-aware install hint; Windows launchers are never named on Linux."""
+    if sys.platform == 'win32':
+        return {
+            'face': "Run Install Pixal3D.cmd --face-only to enable face reprojection.",
+            'single': "Run Install Pixal3D.cmd --single-image to enable single-image Pixal3D.",
+        }.get(kind, "Run Install Pixal3D.cmd to enable Pixal3D.")
+    return ("Native Pixal3D is not provisioned on Linux. Run ./auto-diagnose.sh or "
+            "./install-studio.sh --with-pixal-comfy-hd on the host to install the "
+            "Pixal3D Comfy weights (geometry-only on Linux; texture VAE and MoGe "
+            "are not provisioned).")
+
+
+FACE_SETUP_HINT = setup_hint('face')
+SINGLE_IMAGE_SETUP_HINT = setup_hint('single')
 SINGLE_IMAGE_MARKER = 'single-image-verified.json'
 
 
@@ -96,7 +110,7 @@ def runtime_status(studio_root):
             pass
     return {
         'ready': ready,
-        'message': 'Pixal3D is ready.' if ready else 'Run Install Pixal3D.cmd to enable Pixal3D.',
+        'message': 'Pixal3D is ready.' if ready else setup_hint(),
         'single_image': {
             'ready': single_image_ready,
             'message': 'Single-image Pixal3D is ready.' if single_image_ready else SINGLE_IMAGE_SETUP_HINT,
