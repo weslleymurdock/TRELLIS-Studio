@@ -18,11 +18,19 @@ export function createImageViews({api, multiview, blocked = () => false, context
   let previewUrls = [];
 
   const angle = () => Number(multiview.sideAngle);
+  const inference = () => ({
+    prompt: byId('viewsInferencePrompt')?.value.trim() || '',
+    negative: byId('viewsNegativePrompt')?.value.trim() || '',
+    mirror: Boolean(byId('viewsMirror')?.checked),
+    steps: Math.min(50, Math.max(10, Number(byId('viewsSteps')?.value) || 25)),
+    guidance: Math.min(8, Math.max(1, Number(byId('viewsGuidance')?.value) || 4)),
+  });
   const context = () => String(contextKey()) + '|' + multiview.generationContext;
   const capture = () => ({source: multiview.frontFile, angle: angle(), context: context(),
-    revision: multiview.referenceRevision});
+    inference: inference(), revision: multiview.referenceRevision});
   const matches = batch => Boolean(batch && multiview.active && multiview.frontFile === batch.source
-    && angle() === batch.angle && context() === batch.context && multiview.referenceRevision === batch.revision);
+    && angle() === batch.angle && context() === batch.context && multiview.referenceRevision === batch.revision
+    && JSON.stringify(inference()) === JSON.stringify(batch.inference));
   const current = op => operation === op && op.epoch === epoch && matches(op);
 
   function message(text, error = false) {
@@ -166,6 +174,9 @@ export function createImageViews({api, multiview, blocked = () => false, context
       if (!current(op)) return;
       const form = new FormData();
       form.set('image', op.source); form.set('source_sha256', op.hash); form.set('source_token', op.token); form.set('side_angle', String(op.angle));
+      form.set('inference_prompt', op.inference.prompt); form.set('negative_prompt', op.inference.negative);
+      form.set('mirror', String(op.inference.mirror)); form.set('steps', String(op.inference.steps));
+      form.set('guidance', String(op.inference.guidance));
       const result = await api('/api/image-views', {method: 'POST', body: form});
       op.id = result.id;
       if (!current(op)) {
@@ -248,6 +259,9 @@ export function createImageViews({api, multiview, blocked = () => false, context
   applyButton.addEventListener('click', applySelected);
   choices.forEach(choice => choice.addEventListener('change', renderSelection));
   byId('sideAngle').addEventListener('change', () => sync(true));
+  for (const id of ['viewsInferencePrompt', 'viewsNegativePrompt', 'viewsMirror', 'viewsSteps', 'viewsGuidance']) {
+    byId(id)?.addEventListener('change', () => sync(true));
+  }
   byId('profileChoice').addEventListener('change', () => sync(true));
   dialog.addEventListener('close', clearPreview);
   window.addEventListener('pagehide', () => {

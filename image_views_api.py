@@ -107,6 +107,10 @@ def install(app, g):
                         error='The saved result changed or is incomplete. Generate the views again.')
         result = dict(data, id=folder.name, source_sha256=info['source_sha256'], source_token=info['source_token'],
                       side_angle=info['side_angle'], created=info['created'], expires_at=info['expires_at'],
+                      inference_prompt=info.get('inference_prompt', ''),
+                      negative_prompt=info.get('negative_prompt', ''),
+                      steps=info.get('steps', engine.STEPS), guidance=info.get('guidance', engine.GUIDANCE),
+                      mirror=info.get('mirror', False),
                       credit_cost=info['credit_cost'])
         if result.get('state') == 'done':
             result['views'] = [dict(role=item['role'], azimuth=item['azimuth'],
@@ -127,12 +131,23 @@ def install(app, g):
 
     @app.post('/api/image-views', status_code=202)
     async def create(image: UploadFile = File(...), source_sha256: str = Form(...),
-                     source_token: str = Form(...), side_angle: int = Form(90)):
+                     source_token: str = Form(...), side_angle: int = Form(90),
+                     inference_prompt: str = Form(''), negative_prompt: str = Form(''),
+                     steps: int = Form(25), guidance: float = Form(4.0),
+                     mirror: bool = Form(False)):
         try:
             if not SHA256.fullmatch(source_sha256) or not TOKEN.fullmatch(source_token):
                 raise HTTPException(400, 'Refresh the source image before generating views.')
             if side_angle not in (40, 90):
                 raise HTTPException(400, 'Choose side views at 40 or 90 degrees.')
+            try:
+                inference_prompt = engine.clean_prompt(inference_prompt)
+                negative_prompt = engine.clean_prompt(negative_prompt, 'negative prompt')
+                steps, guidance = engine._sampling(steps, guidance)
+                if type(mirror) is not bool:
+                    raise ValueError('Choose whether mirroring the known side is allowed.')
+            except ValueError as error:
+                raise HTTPException(400, str(error)) from error
             async with g['LOCK']:
                 if g.get('SHUTTING_DOWN'):
                     raise HTTPException(503, 'Studio is stopping.')
@@ -152,9 +167,13 @@ def install(app, g):
                     info = dict(source_kind=KIND, name='Reference views', created=now, expires_at=now + TTL,
                                 source_sha256=actual, source_token=source_token, side_angle=side_angle,
                                 width=dimensions[0], height=dimensions[1], output_width=RESOLUTION,
-                                output_height=RESOLUTION, credit_cost=credit_cost())
+                                output_height=RESOLUTION, inference_prompt=inference_prompt,
+                                negative_prompt=negative_prompt, steps=steps, guidance=guidance,
+                                mirror=mirror, credit_cost=credit_cost())
                     write(staged / 'settings.json', info)
-                    write(staged / REQUEST, dict(source_sha256=actual, seed=12345, side_angle=side_angle))
+                    write(staged / REQUEST, dict(source_sha256=actual, seed=12345, side_angle=side_angle,
+                                        inference_prompt=inference_prompt, negative_prompt=negative_prompt,
+                                        steps=steps, guidance=guidance, mirror=mirror))
                     write(staged / 'status.json', dict(state='queued', stage='Waiting to generate reference views', progress=0, operation=KIND))
                     staged.rename(candidate)
                 try:
@@ -166,7 +185,9 @@ def install(app, g):
                     shutil.rmtree(candidate)
                     raise
                 return dict(id=identifier, state='queued', source_sha256=actual, source_token=source_token,
-                            side_angle=side_angle, status_url=f'/api/image-views/{identifier}',
+                            side_angle=side_angle, inference_prompt=inference_prompt,
+                            negative_prompt=negative_prompt, steps=steps, guidance=guidance, mirror=mirror,
+                            status_url=f'/api/image-views/{identifier}',
                             credit_cost=info['credit_cost'], expires_at=info['expires_at'])
         finally:
             await image.close()

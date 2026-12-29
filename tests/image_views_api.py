@@ -30,7 +30,8 @@ def reference():
     return stream.getvalue()
 
 
-def fake_generate(source, output_dir, *, runtime_root, side_angle, seed, progress, cancelled):
+def fake_generate(source, output_dir, *, runtime_root, side_angle, seed, progress, cancelled, **options):
+    assert options["mirror"] is False and "inference" not in options
     assert seed == 12345 and side_angle in (40, 90) and not cancelled()
     original = source.read_bytes()
     records = []
@@ -299,9 +300,9 @@ def run():
                 for mode in ('cancel', 'stale', 'error', 'oversize', 'dimensions', 'roles', 'malformed_role', 'malformed_report', 'hash', 'angle'):
                     operation = call(base, 'POST', '/api/image-views', 202, files=files, data=payload).json()
                     target = app.STUDIO.job_folder(operation['id'])
-                    def interrupt(source, output_dir, *, runtime_root, side_angle, seed, progress, cancelled):
+                    def interrupt(source, output_dir, *, runtime_root, side_angle, seed, progress, cancelled, **options):
                         report = fake_generate(source, output_dir, runtime_root=runtime_root, side_angle=side_angle,
-                                               seed=seed, progress=progress, cancelled=cancelled)
+                                               seed=seed, progress=progress, cancelled=cancelled, **options)
                         (source.parent/'work').mkdir()
                         (source.parent/'work'/'temporary.bin').write_bytes(b'temporary')
                         if mode == 'cancel':

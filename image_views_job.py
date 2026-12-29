@@ -62,8 +62,15 @@ def run(folder):
         from gpu_runtime import configure_interactive_process, select_gpu
         configure_interactive_process()
         select_gpu(ROOT)
-        report = image_views.generate_views(source, folder, runtime_root=ROOT, seed=request['seed'],
-                    side_angle=request['side_angle'], progress=progress, cancelled=cancelled)
+        report = image_views.generate_views(
+                    source, folder, runtime_root=ROOT, seed=request['seed'],
+                    side_angle=request['side_angle'],
+                    user_prompt=request.get('inference_prompt', ''),
+                    negative_prompt=request.get('negative_prompt', ''),
+                    steps=request.get('steps', image_views.STEPS),
+                    guidance=request.get('guidance', image_views.GUIDANCE),
+                    mirror=request.get('mirror', False),
+                    progress=progress, cancelled=cancelled)
         validate_source()
         if cancelled():
             raise InterruptedError('View generation cancelled.')

@@ -43,6 +43,22 @@ class RecipeContracts(unittest.TestCase):
         self.assertEqual(views.GUIDANCE, 4)
         self.assertEqual(views.DEFAULT_SEED, 12345)
 
+    def test_user_prompt_and_anti_mirroring_reach_every_view(self):
+        prompts = views.prompts_for(90, 'battery only on the right; ESC receiver servo on the left')
+        for prompt in prompts.values():
+            self.assertIn('battery only on the right', prompt)
+            self.assertIn('ANTI-MIRRORING', prompt)
+            self.assertIn('do not duplicate side-specific parts', prompt)
+        mirrored = views.prompts_for(90, mirror=True)
+        self.assertIn('may mirror the known side', mirrored['left'])
+        self.assertNotIn('ANTI-MIRRORING', mirrored['left'])
+        with self.assertRaises(ValueError):
+            views.prompts_for(90, 'x' * (views.MAX_PROMPT_CHARS + 1))
+        with self.assertRaises(ValueError):
+            views._sampling(9, 4.0)
+        with self.assertRaises(ValueError):
+            views._sampling(25, 9.0)
+
     def test_forty_degree_views_do_not_request_ninety_degree_profiles(self):
         prompts = views.prompts_for(40)
         for role, angle in (('left', '+40'), ('right', '-40')):

@@ -22,6 +22,9 @@ METHOD = base.METHOD
 RECIPE_VERSION = 2
 STEPS = 25
 GUIDANCE = 4.0
+STEPS_RANGE = (10, 50)
+GUIDANCE_RANGE = (1.0, 8.0)
+MAX_PROMPT_CHARS = 2000
 DEFAULT_SEED = 12345
 RESOLUTION = 768
 SIDE_ANGLES = (40, 90)
@@ -105,9 +108,30 @@ def _angle(side_angle):
     return side_angle
 
 
-def prompts_for(side_angle=90):
-    """Return the content-independent instructions for the requested cameras."""
+def clean_prompt(value, label='inference prompt'):
+    """Validate an optional user prompt for view inference."""
+    if value is None:
+        return ''
+    if not isinstance(value, str):
+        raise ValueError(f'Enter the {label} as text.')
+    cleaned = ' '.join(value.split())
+    if len(cleaned) > MAX_PROMPT_CHARS:
+        raise ValueError(f'Keep the {label} to at most {MAX_PROMPT_CHARS} characters.')
+    return cleaned
+
+
+def _sampling(steps, guidance):
+    if type(steps) is not int or not STEPS_RANGE[0] <= steps <= STEPS_RANGE[1]:
+        raise ValueError(f'Choose between {STEPS_RANGE[0]} and {STEPS_RANGE[1]} inference steps.')
+    if isinstance(guidance, bool) or not isinstance(guidance, (int, float)) or not GUIDANCE_RANGE[0] <= float(guidance) <= GUIDANCE_RANGE[1]:
+        raise ValueError(f'Choose guidance between {GUIDANCE_RANGE[0]} and {GUIDANCE_RANGE[1]}.')
+    return steps, float(guidance)
+
+
+def prompts_for(side_angle=90, user_prompt='', mirror=False):
+    """Return camera instructions, optionally anchored by user subject details."""
     angle = _angle(side_angle)
+    user_prompt = clean_prompt(user_prompt)
     views = dict(VIEWS_90)
     if angle == 40:
         for role, sign in (('left', '+'), ('right', '-')):
@@ -115,7 +139,18 @@ def prompts_for(side_angle=90):
             views[role] = (f'Target camera: {direction} side, {sign}40 degrees from reference FRONT. '
                            f'Turn the camera 40 degrees toward the subject\'s physical {direction} side. '
                            'Three-quarter view at 40 degrees, not a strict side profile. ')
-    return {role: 'Generate one image of the complete subject or assembly. ' + views[role] + COMMON_PROMPT
+    if type(mirror) is not bool:
+        raise ValueError('Choose whether mirroring the known side is allowed.')
+    subject = (f'Subject details supplied by the user, describing the same fixed assembly: {user_prompt}. '
+               'Use these details only to infer surfaces the reference does not show; never contradict '
+               'the reference image or move a detail to the opposite physical side. ') if user_prompt else ''
+    subject += ('The subject is symmetric: the unseen side may mirror the known side. ' if mirror else
+                'ANTI-MIRRORING: the subject is asymmetric. Do not mirror, flip or copy the known side onto '
+                'the unseen side, and do not duplicate side-specific parts such as a battery pack on both '
+                'sides. Infer the opposite side as a different arrangement consistent with the construction: '
+                'where one side carries a battery or tank, the opposite side carries the control electronics '
+                '(for example ESC, receiver and servo) and wiring instead. ')
+    return {role: 'Generate one image of the complete subject or assembly. ' + views[role] + subject + COMMON_PROMPT
             for role in ROLES}
 
 
@@ -123,7 +158,9 @@ def availability(runtime_root):
     """Read installed pins without importing Pillow, Torch or creating CUDA."""
     report = dict(available=False, reason='', method=METHOD, recipe_version=RECIPE_VERSION,
                   steps=STEPS, guidance=GUIDANCE, seed=DEFAULT_SEED, output_resolution=RESOLUTION,
-                  side_angles=list(SIDE_ANGLES), roles=list(ROLES), min_free_ram_bytes=MIN_FREE_RAM,
+                  side_angles=list(SIDE_ANGLES), roles=list(ROLES), prompt_supported=True, mirror_supported=True, mirror_default=False,
+                  max_prompt_chars=MAX_PROMPT_CHARS, steps_range=list(STEPS_RANGE),
+                  guidance_range=list(GUIDANCE_RANGE), min_free_ram_bytes=MIN_FREE_RAM,
                   max_source_bytes=MAX_SOURCE_BYTES, max_source_pixels=MAX_SOURCE_PIXELS,
                   min_source_edge=MIN_SOURCE_EDGE, max_aspect_ratio=MAX_ASPECT_RATIO,
                   license=LICENSE, license_url=LICENSE_URL)
@@ -178,7 +215,7 @@ def prepare_source(source):
                           alpha.getextrema()[0] < 255)
 
 
-def _sample(backend, model, reference, text, negative, seed, checkpoint):
+def _sample(backend, model, reference, text, negative, seed, checkpoint, steps=STEPS, guidance=GUIDANCE):
     """The qualified Euler/CFG sampler, independently anchored to the front."""
     torch, device, dtype = backend.torch, reference.device, backend.torch.bfloat16
     height, width = reference.shape[-2:]
@@ -194,7 +231,7 @@ def _sample(backend, model, reference, text, negative, seed, checkpoint):
     text_ids[..., 3] = torch.arange(text.shape[1], device=device)
     negative_ids = torch.zeros((1, negative.shape[1], 4), device=device)
     negative_ids[..., 3] = torch.arange(negative.shape[1], device=device)
-    schedule = base.diffusion_schedule(STEPS, count)
+    schedule = base.diffusion_schedule(steps, count)
     for index, (now, following) in enumerate(zip(schedule[:-1], schedule[1:]), 1):
         checkpoint(index)
         values = torch.cat((current.to(dtype), reference), dim=1)
@@ -202,12 +239,13 @@ def _sample(backend, model, reference, text, negative, seed, checkpoint):
         positive = model(values, positions, step, text, text_ids, None)[:, :count].float()
         checkpoint(index)
         empty = model(values, positions, step, negative, negative_ids, None)[:, :count].float()
-        current = current + (following - now) * (empty + GUIDANCE * (positive - empty))
+        current = current + (following - now) * (empty + guidance * (positive - empty))
         del values, positive, empty
     return current.transpose(1, 2).reshape(1, 128, height, width).cpu()
 
 
-def _generate_pixels(prepared, spec, side_angle, seed, progress, cancelled):
+def _generate_pixels(prepared, spec, side_angle, seed, progress, cancelled,
+                     user_prompt='', negative_prompt='', steps=STEPS, guidance=GUIDANCE, mirror=False):
     from PIL import Image
 
     backend = base._load_backend(spec)
@@ -240,7 +278,7 @@ def _generate_pixels(prepared, spec, side_angle, seed, progress, cancelled):
             timed('text_encoder_load', start)
             start = perf_counter()
             texts = {}
-            for index, (role, prompt) in enumerate((('negative', ''), *prompts_for(side_angle).items())):
+            for index, (role, prompt) in enumerate((('negative', negative_prompt), *prompts_for(side_angle, user_prompt, mirror).items())):
                 checkpoint('Encoding the reference-view instructions', 6 + index)
                 tokens = models.text_prompt_tokens(prompt, spec.runtime / 'tokenizer')
                 texts[role] = models.encode_qwen_clip(encoder, embedding, tokens, device=device,
@@ -269,11 +307,11 @@ def _generate_pixels(prepared, spec, side_angle, seed, progress, cancelled):
             for view_index, role in enumerate(ROLES):
                 base_progress = 14 + view_index * 27
                 def sample_progress(step):
-                    checkpoint(f'Creating {role} reference ({step}/{STEPS})',
-                               base_progress + 24 * (step - 1) / STEPS)
+                    checkpoint(f'Creating {role} reference ({step}/{steps})',
+                               base_progress + 24 * (step - 1) / steps)
                 start = perf_counter()
                 latent = _sample(backend, model, reference.to(device, dtype), texts[role], texts['negative'],
-                                 seed, sample_progress)
+                                 seed, sample_progress, steps, guidance)
                 timed(role + '_sampling', start)
                 checkpoint('Decoding the ' + role + ' reference', base_progress + 25)
                 start = perf_counter()
@@ -298,11 +336,15 @@ def _generate_pixels(prepared, spec, side_angle, seed, progress, cancelled):
 
 
 def generate_views(source, output_dir, *, runtime_root, side_angle=90, seed=DEFAULT_SEED,
+                   user_prompt='', negative_prompt='', steps=STEPS, guidance=GUIDANCE, mirror=False,
                    progress=None, cancelled=None):
     """Create all three candidate PNGs, or leave no output from this attempt."""
     progress, cancelled = progress or (lambda *_: None), cancelled or (lambda: False)
     _check_cancelled(cancelled)
     side_angle = _angle(side_angle)
+    user_prompt = clean_prompt(user_prompt)
+    negative_prompt = clean_prompt(negative_prompt, 'negative prompt')
+    steps, guidance = _sampling(steps, guidance)
     if type(seed) is not int or not 0 <= seed <= 2147483647:
         raise ValueError('Choose a reference-view seed between 0 and 2147483647.')
     source = _ordinary(Path(source))
@@ -324,7 +366,8 @@ def generate_views(source, output_dir, *, runtime_root, side_angle=90, seed=DEFA
     published = []
     try:
         with TemporaryDirectory(prefix='image-views-', dir=work) as temporary:
-            images, details = _generate_pixels(prepared, spec, side_angle, seed, progress, cancelled)
+            images, details = _generate_pixels(prepared, spec, side_angle, seed, progress, cancelled,
+                                               user_prompt, negative_prompt, steps, guidance, mirror)
             _check_cancelled(cancelled)
             if set(images) != set(ROLES):
                 raise ValueError('The reference-view generator returned an incomplete set of images.')
@@ -360,8 +403,9 @@ def generate_views(source, output_dir, *, runtime_root, side_angle=90, seed=DEFA
             if before != _snapshot(source, cancelled):
                 raise ValueError('The source image changed while generating its reference views.')
         return dict(state='done', method=METHOD, recipe_version=RECIPE_VERSION, side_angle=side_angle,
-                    seed=seed, steps=STEPS, guidance=GUIDANCE, resolution=RESOLUTION,
-                    prompts=prompts_for(side_angle), negative_prompt='', sampler='euler',
+                    seed=seed, steps=steps, guidance=guidance, resolution=RESOLUTION,
+                    user_prompt=user_prompt, mirror=mirror, prompts=prompts_for(side_angle, user_prompt, mirror),
+                    negative_prompt=negative_prompt, sampler='euler',
                     scheduler='flux2_empirical', denoise=1.0, reference_position=10,
                     source_sha256=before[-1], source_unchanged=True, source_size=list(prepared.original_size),
                     processing_size=list(prepared.image.size), content_box=list(prepared.content_box),

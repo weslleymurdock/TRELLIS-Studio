@@ -37,7 +37,10 @@ def _config(backend, *, mask_only=False):
             config = mask_config
         data = json.loads(config.read_text(encoding='utf-8-sig'))
         keys = ('python', 'weights', 'birefnet') if mask_only else ('python', 'architecture', 'weights', 'birefnet', 'moge')
-        paths = {key: (CONFIG.parent / data[key]).resolve(strict=True) for key in keys}
+        # Keep the configured interpreter path unresolved: resolving a venv
+        # launcher symlink yields the base interpreter without its packages.
+        paths = {key: ((CONFIG.parent / data[key]).absolute() if key == 'python'
+                       else (CONFIG.parent / data[key]).resolve(strict=True)) for key in keys}
         paths['dependencies'] = [(CONFIG.parent / path).resolve(strict=True) for path in data['dependencies']]
         paths['environment'] = {key: str((CONFIG.parent / value).resolve(strict=True))
                                 for key, value in data.get('environment', {}).items()
