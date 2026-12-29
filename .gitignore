@@ -8,6 +8,7 @@
 !/image_views_api.py
 !/image_views_job.py
 !/image_views_storage.py
+!/image_views_debug.py
 !/.gitignore
 !/.gitattributes
 !/.github/
@@ -868,6 +869,7 @@
 !/web/image-views.js
 !/web/image-views.css
 !/tests/image_views.py
+!/tests/image_views_debug.py
 !/tests/image_views_api.py
 !/tests/image_views_native_bootstrap.py
 !/tests/image_views_ui.mjs

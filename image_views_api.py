@@ -13,6 +13,7 @@ from image_clay_api import SHA256, TOKEN, TERMINAL, receive_image
 from image_views_storage import (DIRECTORY, KIND, MAX_IMAGE_BYTES, OUTPUTS, REQUEST, RESOLUTION,
                                  ROLES, SCRIPT, SOURCE, TTL, discard_outputs, file_hash)
 from studio_workspace import ID, read, write
+from image_views_debug import ViewDebugLog
 
 
 def prune(g, now):
@@ -110,7 +111,7 @@ def install(app, g):
                       inference_prompt=info.get('inference_prompt', ''),
                       negative_prompt=info.get('negative_prompt', ''),
                       steps=info.get('steps', engine.STEPS), guidance=info.get('guidance', engine.GUIDANCE),
-                      mirror=info.get('mirror', False),
+                      mirror=info.get('mirror', False), debug_log='debug.jsonl', debug_snapshot='debug.json',
                       credit_cost=info['credit_cost'])
         if result.get('state') == 'done':
             result['views'] = [dict(role=item['role'], azimuth=item['azimuth'],
@@ -176,6 +177,12 @@ def install(app, g):
                                         steps=steps, guidance=guidance, mirror=mirror))
                     write(staged / 'status.json', dict(state='queued', stage='Waiting to generate reference views', progress=0, operation=KIND))
                     staged.rename(candidate)
+                    ViewDebugLog(candidate, request_id=identifier).event(
+                        'request_created', operation=KIND, side_angle=side_angle, mirror=mirror,
+                        seed=12345, steps=steps, guidance=guidance,
+                        inference_prompt=inference_prompt, negative_prompt=negative_prompt,
+                        source_sha256=actual, source_width=dimensions[0], source_height=dimensions[1],
+                        output_width=RESOLUTION, output_height=RESOLUTION)
                 try:
                     if g.get('WORKSPACE_CONFIG'):
                         g['launch_worker'](candidate, SCRIPT)

@@ -145,7 +145,7 @@
     <button id="discardGeneratedViews" type="button" class="quiet" hidden>Discard previews</button>
   </div>
   <p id="viewsGenerationHelp" class="hint">Create left, back and right views from your original front image, then choose which ones to use.</p>
-  <label class="field">Inference prompt (optional)<textarea id="viewsInferencePrompt" rows="3" maxlength="2000" placeholder="Describe unseen sides, e.g. battery only on the right; ESC, receiver and servo on the left. Never mirror."></textarea></label>
+  <label class="field">Inference prompt (optional)<textarea id="viewsInferencePrompt" rows="3" maxlength="2000" placeholder="Describe unseen sides and where side-specific parts belong. Never mirror."></textarea></label>
   <label class="field">Negative prompt (optional)<input id="viewsNegativePrompt" type="text" maxlength="2000" placeholder="mirrored, duplicated battery, symmetric copy"></label>
   <label class="field"><input id="viewsMirror" type="checkbox"> Mirror? Mirror known side (symmetric subjects only)</label>
   <div class="views-sampling">

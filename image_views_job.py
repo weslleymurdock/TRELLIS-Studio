@@ -13,6 +13,7 @@ if str(ROOT) not in sys.path:
 from image_views_storage import (KIND, MAX_IMAGE_BYTES, OUTPUTS, REQUEST, RESOLUTION, ROLES,
                                  SOURCE, discard_outputs, file_hash)
 from studio_workspace import read, write
+from image_views_debug import ViewDebugLog
 
 
 def bootstrap(runtime_root=ROOT):
@@ -32,6 +33,12 @@ def run(folder):
         raise ValueError('Unknown image operation.')
     source = folder / SOURCE
     started = time.monotonic()
+    debug = ViewDebugLog(folder, request_id=folder.name)
+    debug.event('job_started', operation=KIND, profile=request.get('profile'), side_angle=request.get('side_angle'),
+                mirror=request.get('mirror', False), seed=request.get('seed'), steps=request.get('steps'),
+                guidance=request.get('guidance'), inference_prompt=request.get('inference_prompt', ''),
+                negative_prompt=request.get('negative_prompt', ''), source_sha256=request.get('source_sha256'),
+                source_path=str(source), debug_mode=debug.mode)
 
     def cancelled():
         return (folder / 'cancel-requested.json').exists()
@@ -70,7 +77,7 @@ def run(folder):
                     steps=request.get('steps', image_views.STEPS),
                     guidance=request.get('guidance', image_views.GUIDANCE),
                     mirror=request.get('mirror', False),
-                    progress=progress, cancelled=cancelled)
+                    progress=progress, cancelled=cancelled, debug=debug)
         validate_source()
         if cancelled():
             raise InterruptedError('View generation cancelled.')
@@ -107,13 +114,19 @@ def run(folder):
         result = dict(report, source_sha256=request['source_sha256'], source_token=settings['source_token'],
                       side_angle=request['side_angle'], views=[by_role[role] for role in ROLES],
                       operation_seconds=round(time.monotonic() - started, 3))
+        debug.event('job_finished', operation_seconds=result['operation_seconds'], views=result['views'],
+                    prompts=result.get('prompts'), negative_prompt=result.get('negative_prompt'),
+                    mirror=result.get('mirror'), seed=result.get('seed'), steps=result.get('steps'),
+                    guidance=result.get('guidance'), model_sha256=result.get('model_sha256'))
         write(folder / 'result.json', result)
         write(folder / 'status.json', dict(state='done', stage='Reference views ready to review', progress=100, operation=KIND))
         return result
-    except InterruptedError:
+    except InterruptedError as error:
+        debug.error('job_cancelled', error)
         discard_outputs(folder)
         write(folder / 'status.json', dict(state='cancelled', stage='View generation cancelled', progress=0, operation=KIND))
     except Exception as error:
+        debug.error('job_failed', error)
         traceback.print_exc()
         discard_outputs(folder)
         write(folder / 'status.json', dict(state='error', stage='View generation stopped', progress=0,
@@ -128,6 +141,8 @@ def supervise(folder):
     folder = Path(folder).resolve()
     environment = dict(os.environ, PYTHONDONTWRITEBYTECODE='1', TRELLIS_INTERACTIVE_COMPUTE='1')
     cancelled_at = None
+    debug = ViewDebugLog(folder, request_id=folder.name)
+    debug.event('supervisor_started', operation=KIND, debug_mode=debug.mode)
     command = [sys.executable, '-I', '-B', str(Path(__file__).resolve()), '--engine', str(folder)]
     try:
         # The isolated supervisor needs pinned psutil to configure/attach its
@@ -145,7 +160,9 @@ def supervise(folder):
                         break
                 time.sleep(.2)
             code = owner.process.wait(timeout=20)
-    except Exception:
+            debug.event('worker_exited', exit_code=code)
+    except Exception as error:
+        debug.error('supervisor_failed', error)
         traceback.print_exc()
         discard_outputs(folder)
         if (folder / 'cancel-requested.json').exists():

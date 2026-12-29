@@ -44,9 +44,9 @@ class RecipeContracts(unittest.TestCase):
         self.assertEqual(views.DEFAULT_SEED, 12345)
 
     def test_user_prompt_and_anti_mirroring_reach_every_view(self):
-        prompts = views.prompts_for(90, 'battery only on the right; ESC receiver servo on the left')
+        prompts = views.prompts_for(90, 'side-specific parts stay on their original physical side')
         for prompt in prompts.values():
-            self.assertIn('battery only on the right', prompt)
+            self.assertIn('side-specific parts stay on their original physical side', prompt)
             self.assertIn('ANTI-MIRRORING', prompt)
             self.assertIn('do not duplicate side-specific parts', prompt)
         mirrored = views.prompts_for(90, mirror=True)
@@ -94,7 +94,7 @@ class ImageContracts(unittest.TestCase):
         self.spec = SimpleNamespace(hashes={'base': 'pinned'}, dependencies=())
 
     @staticmethod
-    def pixels(*_):
+    def pixels(*_, **__):
         return ({role: Image.new('RGB', (768, 768), color) for role, color in
                  zip(views.ROLES, ('#204060', '#809020', '#a05040'))}, {'timings_seconds': {}})
 
@@ -167,7 +167,7 @@ class ImageContracts(unittest.TestCase):
             views.generate_views(self.source, self.output, runtime_root=self.root, cancelled=lambda: True)
         runtime.assert_not_called()
         stopped = False
-        def finish(*args):
+        def finish(*args, **kwargs):
             nonlocal stopped
             stopped = True
             return self.pixels()
@@ -176,7 +176,7 @@ class ImageContracts(unittest.TestCase):
         self.assert_no_images()
 
     def test_changed_source_is_retained_and_no_candidate_is_published(self):
-        def change(*_):
+        def change(*_, **__):
             Image.new('RGB', (320, 160), 'blue').save(self.source)
             return self.pixels()
         with self.assertRaisesRegex(ValueError, 'source image changed'):
@@ -223,12 +223,12 @@ class ImageContracts(unittest.TestCase):
         partial = self.pixels()[0]
         partial.pop('right')
         with self.assertRaisesRegex(ValueError, 'incomplete set'):
-            self.generate(lambda *_: (partial, {}))
+            self.generate(lambda *_, **__: (partial, {}))
         self.assert_no_images()
         wrong = self.pixels()[0]
         wrong['back'] = Image.new('RGB', (64, 64))
         with self.assertRaisesRegex(ValueError, 'unexpected image dimensions'):
-            self.generate(lambda *_: (wrong, {}))
+            self.generate(lambda *_, **__: (wrong, {}))
         self.assert_no_images()
 
     def test_oversized_generated_file_rejects_the_whole_set(self):
