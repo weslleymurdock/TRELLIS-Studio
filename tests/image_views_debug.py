@@ -39,6 +39,23 @@ class ImageViewsDebugTests(unittest.TestCase):
             self.assertEqual(snapshot['event_count'], 3)
             self.assertTrue(all(line.startswith('[image-views-debug] ') for line in echoed))
 
+    def test_event_accepts_reserved_field_names(self):
+        # Regression: generation_finished passes its own elapsed_seconds;
+        # the log record also sets elapsed_seconds and dict() raised,
+        # discarding the finished views.
+        with tempfile.TemporaryDirectory() as temporary:
+            folder = Path(temporary)
+            log = ViewDebugLog(folder, request_id='req-2', mode='on', echo=None)
+            record = log.event('generation_finished', elapsed_seconds=12.5,
+                               event='spoof', request_id='spoof', timestamp=0,
+                               views=[dict(role='left')])
+            self.assertEqual(record['event'], 'generation_finished')
+            self.assertEqual(record['request_id'], 'req-2')
+            self.assertEqual(record['generation_elapsed_seconds'], 12.5)
+            self.assertEqual(record['field_event'], 'spoof')
+            lines = (folder / 'debug.jsonl').read_text(encoding='utf-8').splitlines()
+            self.assertEqual(json.loads(lines[0])['generation_elapsed_seconds'], 12.5)
+
     def test_debug_mode_env(self):
         self.assertEqual(debug_mode({}), 'on')
         self.assertEqual(debug_mode({'TRELLIS_IMAGE_VIEWS_DEBUG': '0'}), 'off')

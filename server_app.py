@@ -213,6 +213,18 @@ def app_for(data, public_url, setup_token=None, on_setup=None):
     async def store_error(_, error):
         return JSONResponse({'detail': str(error), 'code': error.code}, status_code=error.status)
 
+    @app.exception_handler(Exception)
+    async def unhandled_error(request, error):
+        # API clients parse JSON; never answer an API failure with an
+        # HTML error page (the browser surfaced that as a JSON
+        # SyntaxError, hiding the real failure).
+        if request.url.path.startswith(('/api/', '/server/api/')):
+            print(f'[server] unhandled API error {request.method} {request.url.path}: '
+                  f'{type(error).__name__}: {error}', flush=True)
+            return JSONResponse({'detail': 'The server hit an internal error. Try again.',
+                                 'code': 'internal_error'}, status_code=500)
+        raise error
+
     def actor(request, admin=False, ready=True):
         token = bearer(request)
         user = store.authenticate_api(token) if token is not None else store.authenticate(request.cookies.get(SESSION))

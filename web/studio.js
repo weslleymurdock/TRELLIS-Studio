@@ -168,7 +168,7 @@ async function viewJobGraph(id, closeQueue) {
 }
 
 function node(tag,className,value){const el=document.createElement(tag);if(className)el.className=className;if(value!==undefined)el.textContent=value;return el;}
-async function api(url,options){const r=await fetch(url,options),v=await r.json();if(!r.ok)throw Object.assign(Error(typeof v.detail==='string'?v.detail:'This operation is unavailable.'),{status:r.status});return v;}
+async function api(url,options){const r=await fetch(url,options);let v;try{v=await r.json();}catch{throw Object.assign(Error(r.ok?'Studio returned an unreadable response. Try again.':`Studio request failed (HTTP ${r.status}). Sign in again if the session expired, then retry.`),{status:r.status});}if(!r.ok)throw Object.assign(Error(typeof v.detail==='string'?v.detail:'This operation is unavailable.'),{status:r.status});return v;}
 function errorAt(id,e){$(id).textContent=e.message||String(e);}
 function duration(s){if(!s)return '—';const m=Math.floor(s/60);s=Math.floor(s%60);return m?`${m} min ${String(s).padStart(2,'0')} s`:`${s} s`;}
 try{

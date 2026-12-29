@@ -77,10 +77,21 @@ class ViewDebugLog:
 
     def event(self, name, **fields):
         """Record one event; never raise into the generation path."""
+        # Caller fields may reuse reserved names (for example the
+        # generation elapsed time); rename collisions instead of letting
+        # dict() raise into the generation path.
+        reserved = {'event', 'request_id', 'timestamp', 'elapsed_seconds'}
+        extra = {}
+        for key, value in fields.items():
+            if key == 'elapsed_seconds':
+                key = 'generation_elapsed_seconds'
+            elif key in reserved:
+                key = 'field_' + key
+            extra[key] = _jsonable(value)
         record = dict(event=name, request_id=self.request_id,
                       timestamp=round(time.time(), 3),
                       elapsed_seconds=round(time.time() - self._started, 3),
-                      **{key: _jsonable(value) for key, value in fields.items()})
+                      **extra)
         if not self.enabled:
             return record
         try:
