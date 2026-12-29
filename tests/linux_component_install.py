@@ -52,9 +52,13 @@ class LinuxInstall(unittest.TestCase):
         command = self.launch('hi3d_comfy_1536').args[0]
         self.assertIn('--accept-hi3d-licenses', command)
 
+    def test_ultratex_maps_to_native_installer_on_linux(self):
+        command = self.launch('ultratex').args[0]
+        self.assertIn('--with-native-ultratex', command)
+
     def test_windows_only_component_fails_closed_on_linux(self):
         with self.assertRaises(ComponentError) as caught:
-            launch_linux(self.root, 'ultratex')
+            launch_linux(self.root, 'kimodo')
         self.assertEqual(caught.exception.status, 409)
         self.assertIn('not provisionable on Linux', str(caught.exception))
 

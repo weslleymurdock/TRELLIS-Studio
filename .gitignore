@@ -822,6 +822,8 @@
 !/installer/install_pixal_comfy_linux.py
 !/installer/pixal-hd-comfy-linux.json
 !/installer/requirements-pixal-hd-comfy-linux312.lock.txt
+!/installer/requirements-native-ultratex-linux312.lock.txt
+!/installer/requirements-native-workflow-python-linux312.lock.txt
 !/split_comfy*.py
 !/pixal3d_comfy*.py
 !/comfy_workflows/split-character-08.json

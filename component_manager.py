@@ -59,9 +59,10 @@ LINUX_INSTALL_FLAGS = {
     'direct3d_max_detail': ('--with-direct3d',), 'direct3d_multiview': ('--with-direct3d',),
     'direct3d_low_poly': ('--with-direct3d',), 'direct3d_low_vram': ('--with-direct3d',),
     'high_detail_pixal3d_multiview': ('--with-pixal-native', '--with-pixal-comfy-hd', '--with-native-high-detail'),
-    'high_detail_pixal3d_turnaround': ('--with-pixal-native', '--with-pixal-comfy-hd', '--with-native-high-detail'),
-    'game_asset_pixal3d_multiview': ('--with-pixal-native', '--with-pixal-comfy-hd'),
+    'high_detail_pixal3d_turnaround': ('--with-pixal-native', '--with-pixal-comfy-hd', '--with-native-high-detail', '--with-native-ultratex'),
+    'game_asset_pixal3d_multiview': ('--with-pixal-native', '--with-pixal-comfy-hd', '--with-native-ultratex'),
     'high_detail_native': ('--with-pixal-comfy-hd', '--with-native-high-detail'),
+    'ultratex': ('--with-native-ultratex',),
     'game_asset_character_part': ('--with-hi3d',),
 }
 

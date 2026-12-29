@@ -1,14 +1,19 @@
 """Install the UltraTex operators and checkpoints used by Studio's native profiles."""
 
+import argparse
 from concurrent.futures import ThreadPoolExecutor
 import json
+import os
+import sys
 from pathlib import Path
 import subprocess
 from tempfile import TemporaryDirectory
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
 from installer.native_workflow_install_common import (digest, fetch_asset, install_packages, safe_path,
                                                       verify_asset, write_json)
-from installer.native_workflow_python import RUNTIME_PATH
+from installer.native_workflow_python import RUNTIME_PATH, runtime_python
 from studio_model_assets import model_asset_path
 from native_ultratex.dependencies import EXTRA, LEGACY, LOCK, dependency_paths, geometry_paths, missing_pins
 
@@ -27,6 +32,28 @@ TOKENIZER_NOTICE = (
     'This workflow variant adds the BPE version header and uses adapted token and template settings.\n'
     'It preserves Qwen3 think token IDs. The Qwen license text is included.\n'
 )
+
+
+RECIPE = Path('runtime/native-game-geometry/character-05-recipe.json')
+RECIPE_SHA256 = 'f0a041581429eb673b3decd57183c87b3444e71231041ca23d6ed5829d6cfa9d'
+
+
+def _install_recipe(root):
+    # UltraTex loads the Character 05 recipe at runtime; derive it from the
+    # bundled workflow exactly like the game-geometry installer (CRLF form).
+    recipe = safe_path(root, RECIPE)
+    if recipe.is_file() and digest(recipe) == RECIPE_SHA256:
+        return
+    source = safe_path(root, 'comfy_workflows/game-asset-character-05.json')
+    crlf, lf = bytes([13, 10]), bytes([10])
+    data = source.read_bytes().replace(crlf, lf).replace(lf, crlf)
+    recipe.parent.mkdir(parents=True, exist_ok=True)
+    with TemporaryDirectory(prefix='.recipe-', dir=recipe.parent) as work:
+        pending = Path(work) / recipe.name
+        pending.write_bytes(data)
+        if digest(pending) != RECIPE_SHA256:
+            raise ValueError('The bundled Character 05 workflow does not match the pinned recipe.')
+        pending.replace(recipe)
 
 
 def manifest():
@@ -93,7 +120,7 @@ def _install_dependencies(root):
         return
     except RuntimeError:
         pass
-    python = safe_path(root, RUNTIME_PATH)
+    python = runtime_python(root)
     shared = geometry_paths(root)
     if shared:
         # Download only the pinned packages the shape component does not supply.
@@ -109,7 +136,7 @@ def _install_dependencies(root):
 
 
 def _probe(root, receipt):
-    python = safe_path(root, RUNTIME_PATH)
+    python = runtime_python(root)
     runtime = safe_path(root, RUNTIME)
     program = '''
 import json
@@ -135,7 +162,7 @@ print('Standalone UltraTex operators, recipe and CUDA verified.')
 
 
 def _image_reference_probe(root):
-    python = safe_path(root, RUNTIME_PATH)
+    python = runtime_python(root)
     program = '''
 import sys
 from pathlib import Path
@@ -171,7 +198,7 @@ def ensure_image_references(root, *, verify_only=False):
         for entry in sources:
             verify_asset(safe_path(root, RUNTIME / entry['path']), entry)
         for entry in models:
-            verify_asset(safe_path(root, model_asset_path(root, 'native-ultratex', entry['path'])), entry)
+            verify_asset(Path(root) / model_asset_path(root, 'native-ultratex', entry['path']), entry)
     else:
         _install_dependencies(root)
         install_sources(root, {**data, 'source_files': sources})
@@ -186,7 +213,7 @@ def verify(root):
     for entry in data['source_files']:
         verify_asset(safe_path(root, RUNTIME / entry['path']), entry)
     for entry in data['models']:
-        verify_asset(safe_path(root, model_asset_path(root, 'native-ultratex', entry['path'])), entry)
+        verify_asset(Path(root) / model_asset_path(root, 'native-ultratex', entry['path']), entry)
     dependency_paths(root)
     models = _read_receipt(root, 'model-manifest.json')
     if models != _model_receipt(data):
@@ -201,6 +228,7 @@ def install(root):
     data = manifest()
     _verify_license(root, data)
     _install_dependencies(root)
+    _install_recipe(root)
     install_sources(root, data)
     receipt = _source_receipt(data)
     _probe(root, receipt)
@@ -211,3 +239,33 @@ def install(root):
         write_json(root, RUNTIME / 'model-manifest.json', models)
     if not _matches_source_receipt(root, _read_receipt(root, 'source-manifest.json'), receipt):
         write_json(root, RUNTIME / 'source-manifest.json', receipt)
+
+
+def main():
+    """Provision the standalone UltraTex runtime (Linux x86_64 or Windows)."""
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--root', type=Path, required=True)
+    parser.add_argument('--verify-only', action='store_true')
+    args = parser.parse_args()
+    root = args.root.resolve()
+    sys.path.insert(0, str(root))
+    if os.name != 'nt':
+        # FLUX terms must already be accepted on the host; never invent consent.
+        import component_install_state
+        state = component_install_state.license_state(root, ('flux',))
+        if not state['accepted']:
+            raise SystemExit('FLUX.2 terms are not recorded as accepted on this host; '
+                             'run ./auto-diagnose.sh first.')
+    from installer.native_workflow_python import install_runtime
+    install_runtime(root)
+    if args.verify_only:
+        verify(root)
+        print('Standalone UltraTex runtime verified.')
+    else:
+        install(root)
+        verify(root)
+        print('Standalone UltraTex runtime installed and verified.')
+
+
+if __name__ == '__main__':
+    main()

@@ -20,7 +20,8 @@ TEXTURE = ROOT / 'runtime/native-game-texture'
 TEXTURE_MODELS = ROOT / 'models/native-game-texture'
 VERIFIED = ROOT / 'config/native-game-asset-verified.json'
 TEXTURE_RUNNER = ROOT / 'native_ultratex/run_character05_texture.py'
-TEXTURE_PYTHON = ROOT / '.tools/wtivo/runtime/Scripts/python.exe'
+TEXTURE_PYTHON = ROOT / ('.tools/wtivo/runtime/Scripts/python.exe' if os.name == 'nt'
+                         else '.tools/wtivo/runtime/bin/python')
 
 
 def texture_runtime_status():

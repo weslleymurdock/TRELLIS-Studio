@@ -40,9 +40,13 @@ def verify_asset(path, entry):
 
 
 def fetch_asset(root, entry, destination):
+    # An existing verified asset may live in a shared read-only model store
+    # reached through a symlink; reuse it without writing. Downloads still
+    # require a symlink-free destination inside the install root.
+    existing = Path(os.path.abspath(Path(root).resolve() / destination))
+    if existing.is_file():
+        return verify_asset(existing, entry)
     target = safe_path(root, destination)
-    if target.exists():
-        return verify_asset(target, entry)
     safe_path(root, target.with_name(target.name + '.part'))
     fetch(entry, target, root=Path(root).resolve())
     return target
@@ -79,7 +83,7 @@ def install_packages(root, python, target, lock: Path):
     if target.exists():
         verify_packages(target, lock)
         return target
-    uv = safe_path(root, '.tools/uv/uv.exe')
+    uv = safe_path(root, '.tools/uv/uv.exe' if os.name == 'nt' else '.tools/uv/uv')
     target.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(prefix='.packages-', dir=target.parent) as temporary:
         stage = Path(temporary) / 'deps'

@@ -29,6 +29,7 @@ WITH_PIXAL_COMFY=false
 WITH_PIXAL_COMFY_HD=false
 WITH_PIXAL_NATIVE=false
 WITH_NATIVE_HIGH_DETAIL=false
+WITH_NATIVE_ULTRATEX=false
 WITH_DIRECT3D=false
 ACCEPT_HI3D_LICENSES=false
 
@@ -37,6 +38,7 @@ usage() {
     echo "  --with-pixal-comfy-hd  Also add the High Detail multiview GGUF refiner."
     echo "  --with-pixal-native    Add native Pixal3D (four-view turnaround) with verified downloads."
     echo "  --with-native-high-detail  Add the native High Detail GGUF runtime (needs --with-pixal-comfy-hd)."
+    echo "  --with-native-ultratex  Add the standalone UltraTex texture runtime with verified downloads."
     echo "  --with-direct3d  Add the four Direct3D V3 profiles using the managed Hi3D engine."
     echo "Usage: $0 [--skip-rig] [--no-launch] [--plan] [--verify-only] [--accept-dinov3-license] [--workshop-only] [--rig-only] [--with-hi3d] [--accept-hi3d-licenses]"
     exit 1
@@ -57,6 +59,7 @@ while [[ $# -gt 0 ]]; do
         --with-direct3d) WITH_DIRECT3D=true; WITH_HI3D=true; shift ;;
         --with-pixal-native) WITH_PIXAL_NATIVE=true; shift ;;
         --with-native-high-detail) WITH_NATIVE_HIGH_DETAIL=true; WITH_PIXAL_COMFY_HD=true; WITH_PIXAL_COMFY=true; WITH_HI3D=true; shift ;;
+        --with-native-ultratex) WITH_NATIVE_ULTRATEX=true; shift ;;
         --accept-hi3d-licenses) ACCEPT_HI3D_LICENSES=true; shift ;;
         --with-kimodo) echo "Kimodo is not supported on Linux yet." >&2; exit 1 ;;
         *) echo "Unknown option: $1"; usage ;;
@@ -197,6 +200,12 @@ if [ "$WITH_NATIVE_HIGH_DETAIL" = true ]; then
     HD_ARGS=("$ROOT/installer/install_native_high_detail.py" --root "$ROOT")
     [ "$VERIFY_ONLY" = true ] && HD_ARGS+=(--verify-only)
     "$ROOT/.venv/bin/python" -I -B "${HD_ARGS[@]}"
+fi
+
+if [ "$WITH_NATIVE_ULTRATEX" = true ]; then
+    UTX_ARGS=("$ROOT/installer/install_native_ultratex.py" --root "$ROOT")
+    [ "$VERIFY_ONLY" = true ] && UTX_ARGS+=(--verify-only)
+    "$ROOT/.venv/bin/python" -I -B "${UTX_ARGS[@]}"
 fi
 
 # Launch

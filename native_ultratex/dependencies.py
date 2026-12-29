@@ -3,14 +3,19 @@
 from importlib.metadata import distributions
 import json
 from pathlib import Path
+import os
 import re
+import shutil
 
 
 GEOMETRY = Path('runtime/native-pixal3d/packages')
 LEGACY = Path('runtime/native-game-texture/deps')
 EXTRA = Path('runtime/native-game-texture/extra-deps')
-PYTHON_SITE = Path('.tools/wtivo/runtime/Lib/site-packages')
-LOCK = Path('installer/requirements-native-ultratex.txt')
+WINDOWS = os.name == 'nt'
+PYTHON_SITE = Path('.tools/wtivo/runtime/Lib/site-packages' if WINDOWS
+                   else '.tools/wtivo/runtime/lib/python3.12/site-packages')
+LOCK = Path('installer/requirements-native-ultratex.txt' if WINDOWS
+            else 'installer/requirements-native-ultratex-linux312.lock.txt')
 
 
 def geometry_paths(root):
@@ -70,7 +75,12 @@ def dependency_paths(root):
 def triton_compiler():
     import triton
 
-    compiler = Path(triton.__file__).resolve().parent / 'runtime/tcc/tcc.exe'
+    if WINDOWS:
+        compiler = Path(triton.__file__).resolve().parent / 'runtime/tcc/tcc.exe'
+    else:
+        # Linux Triton JIT-compiles with the host C compiler.
+        found = shutil.which('cc') or shutil.which('gcc')
+        compiler = Path(found) if found else Path('/nonexistent/cc')
     if not compiler.is_file():
         raise RuntimeError('The standalone UltraTex Triton compiler is missing.')
     return compiler
