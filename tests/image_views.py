@@ -284,6 +284,28 @@ class SuppliedSubsetContracts(unittest.TestCase):
         with self.assertRaises(ValueError):
             views.prompts_for(90, targets=('right',), supplied_roles=('front', 'right'))
 
+    def test_sample_accepts_multiple_reference_latents(self):
+        try:
+            import torch
+        except ImportError:
+            self.skipTest('torch is not available')
+        seen = {}
+
+        def model(values, positions, step, text, text_ids, _):
+            seen['values'] = values.shape
+            seen['positions'] = positions.shape
+            return torch.zeros_like(values, dtype=torch.float32)
+
+        backend = SimpleNamespace(torch=torch)
+        references = [torch.zeros(1, 128, 2, 2), torch.ones(1, 128, 2, 2)]
+        text = torch.zeros(1, 3, 16)
+        latent = views._sample(backend, model, references, text, text, 12345,
+                               lambda _step: None, steps=10, guidance=5.0)
+        self.assertEqual(tuple(latent.shape), (1, 128, 2, 2))
+        # Target tokens plus both supplied-reference token blocks.
+        self.assertEqual(seen['values'][1], 12)
+        self.assertEqual(seen['positions'][1], 12)
+
     def test_generate_only_missing_views_conditioned_on_all_supplied(self):
         with TemporaryDirectory() as temporary:
             root = Path(temporary).resolve()

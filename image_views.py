@@ -241,10 +241,12 @@ def prepare_source(source):
 
 def _sample(backend, model, reference, text, negative, seed, checkpoint, steps=STEPS, guidance=GUIDANCE):
     """The qualified Euler/CFG sampler, independently anchored to the front."""
-    torch, device, dtype = backend.torch, reference.device, backend.torch.bfloat16
-    height, width = reference.shape[-2:]
+    references = list(reference) if isinstance(reference, (list, tuple)) else [reference]
+    if not references:
+        raise ValueError('At least one supplied reference view is required.')
+    torch, device, dtype = backend.torch, references[0].device, backend.torch.bfloat16
+    height, width = references[0].shape[-2:]
     count = height * width
-    references = reference if isinstance(reference, (list, tuple)) else [reference]
     reference = torch.cat([item.flatten(2).transpose(1, 2).to(dtype) for item in references], dim=1)
     positions = torch.cat((base._image_ids(torch, height, width, 0, device),
                            *(base._image_ids(torch, height, width, 10 * (index + 1), device)
