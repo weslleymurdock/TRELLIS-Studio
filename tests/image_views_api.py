@@ -33,17 +33,23 @@ def reference():
 def fake_generate(source, output_dir, *, runtime_root, side_angle, seed, progress, cancelled, **options):
     assert options["mirror"] is False and "inference" not in options
     assert seed == 12345 and side_angle in (40, 90) and not cancelled()
-    original = source.read_bytes()
+    supplied = source if isinstance(source, dict) else {'front': source}
+    supplied_roles = [role for role in ('front', 'left', 'back', 'right') if role in supplied]
+    missing = [role for role in ('front', 'left', 'back', 'right') if role not in supplied]
+    originals = {role: path.read_bytes() for role, path in supplied.items()}
     records = []
-    for role, angle in (('left', side_angle), ('back', 180), ('right', -side_angle)):
+    angles = {'front': 0, 'left': side_angle, 'back': 180, 'right': -side_angle}
+    for role in missing:
         path = output_dir / OUTPUTS[role]
-        Image.new('RGB', (768, 768), {'left': '#884422', 'back': '#446622', 'right': '#224488'}[role]).save(path, format='PNG')
-        records.append(dict(role=role, azimuth=angle, filename=path.name, sha256=file_hash(path), width=768, height=768))
+        Image.new('RGB', (768, 768), '#446622').save(path, format='PNG')
+        records.append(dict(role=role, origin='generated', azimuth=angles[role],
+                            filename=path.name, sha256=file_hash(path), width=768, height=768))
         progress('Creating ' + role + ' fixture', len(records) * 25)
-    assert source.read_bytes() == original
+    assert all(path.read_bytes() == originals[role] for role, path in supplied.items())
+    primary = 'front' if 'front' in supplied else supplied_roles[0]
     return dict(method='cpu-fixture', steps=25, guidance=4, side_angle=side_angle,
-                source_sha256=file_hash(source), views=records)
-
+                supplied_roles=supplied_roles, missing_roles=missing, generated_roles=missing,
+                source_sha256=file_hash(supplied[primary]), views=records)
 
 class Process:
     def __init__(self):
@@ -206,7 +212,7 @@ def run():
             client = alice if running_user == a.user_id else bob
             route = '/api/image-views/'+running_id
             assert call(base, 'GET', route, client=client).json()['state'] == 'running'
-            for role in OUTPUTS:
+            for role in ('left', 'back', 'right'):
                 call(base, 'GET', route+'/image/'+role, 409, client, params={'source_sha256': digest})
             time.sleep(1.2)
             assert len(launches) == 1
@@ -219,7 +225,7 @@ def run():
                 result = call(base, 'GET', operation['status_url'], client=client).json()
                 assert result['state'] == 'done' and result['source_sha256'] == digest
                 assert result['source_token'] == payload['source_token'] and result['side_angle'] == 90
-                assert [v['role'] for v in result['views']] == list(OUTPUTS)
+                assert [v['role'] for v in result['views']] == ['left', 'back', 'right']
                 assert [v['azimuth'] for v in result['views']] == [90, 180, -90]
                 saved = workspace.image_views/operation['id']
                 for view in result['views']:
@@ -248,7 +254,7 @@ def run():
                 fail_supervisor(failed_folder, cancelled=cancelled)
                 expected = 'cancelled' if cancelled else 'error'
                 assert call(base, 'GET', failed['status_url'], client=alice).json()['state'] == expected
-                for role in OUTPUTS:
+                for role in ('left', 'back', 'right'):
                     call(base, 'GET', failed['status_url']+'/image/'+role, 409, alice, params={'source_sha256':digest})
                 eventually(lambda: next(row for row in store.jobs(users['alice']['id']) if row['id'] == failed['id'])['state'] == expected)
                 assert store.get_user(users['alice']['id'])['credits'] == 4
@@ -275,6 +281,27 @@ def run():
                 assert result['state'] == 'done' and [v['azimuth'] for v in result['views']] == [40, 180, -40]
                 for view in result['views']:
                     assert call(base, 'GET', view['image_url']).content == (folder/OUTPUTS[view['role']]).read_bytes()
+                subset = call(base, 'POST', '/api/image-views', 202,
+                              files={'front_image': ('front.png', raw, 'image/png'),
+                                     'right_image': ('right.png', raw, 'image/png')},
+                              data=dict(source_token='subset-1', supplied_roles='front,right',
+                                        front_sha256=digest, right_sha256=digest,
+                                        side_angle='90')).json()
+                assert subset['supplied_roles'] == ['front', 'right']
+                assert subset['missing_roles'] == ['left', 'back']
+                run_worker(app.STUDIO.job_folder(subset['id']))
+                subset_result = call(base, 'GET', subset['status_url']).json()
+                assert subset_result['state'] == 'done'
+                assert [v['role'] for v in subset_result['views']] == ['left', 'back']
+                assert all(v['origin'] == 'generated' for v in subset_result['views'])
+                call(base, 'GET', subset['status_url'] + '/image/right', 404,
+                     params={'source_sha256': digest})
+                call(base, 'POST', '/api/image-views', 400,
+                     files={role + '_image': (role + '.png', raw, 'image/png')
+                            for role in ('front', 'left', 'back', 'right')},
+                     data=dict(source_token='all-1', supplied_roles='front,left,back,right',
+                               front_sha256=digest, left_sha256=digest,
+                               back_sha256=digest, right_sha256=digest, side_angle='90'))
                 again = call(base, 'POST', '/api/image-views', 202, files=files, data=payload).json()
                 call(base, 'POST', '/api/jobs/'+again['id']+'/cancel')
                 assert read(app.STUDIO.job_folder(again['id'])/'status.json')['state'] == 'cancelled'
@@ -303,13 +330,13 @@ def run():
                     def interrupt(source, output_dir, *, runtime_root, side_angle, seed, progress, cancelled, **options):
                         report = fake_generate(source, output_dir, runtime_root=runtime_root, side_angle=side_angle,
                                                seed=seed, progress=progress, cancelled=cancelled, **options)
-                        (source.parent/'work').mkdir()
-                        (source.parent/'work'/'temporary.bin').write_bytes(b'temporary')
+                        (output_dir/'work').mkdir(exist_ok=True)
+                        (output_dir/'work'/'temporary.bin').write_bytes(b'temporary')
                         if mode == 'cancel':
-                            write(source.parent/'cancel-requested.json', dict(cancelled=True))
+                            write(output_dir/'cancel-requested.json', dict(cancelled=True))
                             progress('Fixture cancellation', 75)
                         elif mode == 'stale':
-                            source.write_bytes(b'changed after generation')
+                            (output_dir/'source-image').write_bytes(b'changed after generation')
                         elif mode == 'error':
                             raise ValueError('Fixture engine failure')
                         elif mode == 'dimensions':

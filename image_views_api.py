@@ -10,8 +10,9 @@ from fastapi import File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 
 from image_clay_api import SHA256, TOKEN, TERMINAL, receive_image
-from image_views_storage import (DIRECTORY, KIND, MAX_IMAGE_BYTES, OUTPUTS, REQUEST, RESOLUTION,
-                                 ROLES, SCRIPT, SOURCE, TTL, discard_outputs, file_hash)
+from image_views_storage import (ALL_ROLES, DIRECTORY, KIND, MAX_IMAGE_BYTES, OUTPUTS, REQUEST,
+                                 RESOLUTION, ROLES, SCRIPT, SOURCE, SUPPLIED, TTL, azimuths,
+                                 discard_outputs, file_hash)
 from studio_workspace import ID, read, write
 from image_views_debug import ViewDebugLog
 
@@ -42,30 +43,40 @@ def prune(g, now):
             pass
 
 
+def supplied_roles(info):
+    roles = info.get('supplied_roles') or ['front']
+    return [role for role in ALL_ROLES if role in roles]
+
+
+def missing_roles(info):
+    supplied = supplied_roles(info)
+    return [role for role in ALL_ROLES if role not in supplied]
+
+
 def result_views(folder, info):
-    """Accept only the complete fixed role/filename/dimension result contract."""
+    """Accept only the exact generated-role result contract for this request."""
     report = read(folder / 'result.json', {})
     if not isinstance(report, dict):
         return None
     records = report.get('views')
+    missing = missing_roles(info)
     if (report.get('source_sha256') != info['source_sha256']
             or report.get('source_token') != info['source_token']
             or report.get('side_angle') != info['side_angle']
-            or not isinstance(records, list) or len(records) != len(ROLES)):
+            or not isinstance(records, list) or len(records) != len(missing)):
         return None
     if any(not isinstance(item, dict) or not isinstance(item.get('role'), str) for item in records):
         return None
     by_role = {item['role']: item for item in records}
-    if set(by_role) != set(ROLES):
+    if set(by_role) != set(missing):
         return None
-    angles = {'left': info['side_angle'], 'back': 180, 'right': -info['side_angle']}
+    angles = azimuths(info['side_angle'])
     for role, record in by_role.items():
         if (record.get('filename') != OUTPUTS[role] or record.get('azimuth') != angles[role]
                 or record.get('width') != RESOLUTION or record.get('height') != RESOLUTION
                 or not isinstance(record.get('sha256'), str) or not SHA256.fullmatch(record['sha256'])):
             return None
-    return [by_role[role] for role in ROLES]
-
+    return [by_role[role] for role in missing]
 
 def install(app, g):
     import image_views as engine
@@ -111,10 +122,12 @@ def install(app, g):
                       inference_prompt=info.get('inference_prompt', ''),
                       negative_prompt=info.get('negative_prompt', ''),
                       steps=info.get('steps', engine.STEPS), guidance=info.get('guidance', engine.GUIDANCE),
-                      mirror=info.get('mirror', False), debug_log='debug.jsonl', debug_snapshot='debug.json',
+                      mirror=info.get('mirror', False), supplied_roles=supplied_roles(info),
+                      missing_roles=missing_roles(info), generated_roles=missing_roles(info),
+                      supplied_sha256=info.get('supplied_sha256', {}), debug_log='debug.jsonl', debug_snapshot='debug.json',
                       credit_cost=info['credit_cost'])
         if result.get('state') == 'done':
-            result['views'] = [dict(role=item['role'], azimuth=item['azimuth'],
+            result['views'] = [dict(role=item['role'], origin='generated', azimuth=item['azimuth'],
                 image_url=f'/api/image-views/{folder.name}/image/{item["role"]}?source_sha256={info["source_sha256"]}',
                 output_sha256=item['sha256'], width=item['width'], height=item['height'])
                 for item in result_views(folder, info)]
@@ -131,16 +144,36 @@ def install(app, g):
                     paused=bool(studio.workspace.queue.get('paused')), retention_seconds=TTL)
 
     @app.post('/api/image-views', status_code=202)
-    async def create(image: UploadFile = File(...), source_sha256: str = Form(...),
-                     source_token: str = Form(...), side_angle: int = Form(90),
+    async def create(image: UploadFile = File(None),
+                     front_image: UploadFile = File(None), left_image: UploadFile = File(None),
+                     back_image: UploadFile = File(None), right_image: UploadFile = File(None),
+                     source_sha256: str = Form(''), source_token: str = Form(...),
+                     supplied_roles: str = Form(''), front_sha256: str = Form(''),
+                     left_sha256: str = Form(''), back_sha256: str = Form(''),
+                     right_sha256: str = Form(''), side_angle: int = Form(90),
                      inference_prompt: str = Form(''), negative_prompt: str = Form(''),
                      steps: int = Form(25), guidance: float = Form(4.0),
                      mirror: bool = Form(False)):
+        uploads = {'front': front_image or image, 'left': left_image,
+                   'back': back_image, 'right': right_image}
+        hashes = {'front': front_sha256 or source_sha256, 'left': left_sha256,
+                  'back': back_sha256, 'right': right_sha256}
         try:
-            if not SHA256.fullmatch(source_sha256) or not TOKEN.fullmatch(source_token):
-                raise HTTPException(400, 'Refresh the source image before generating views.')
+            if not TOKEN.fullmatch(source_token):
+                raise HTTPException(400, 'Refresh the reference images before generating views.')
             if side_angle not in (40, 90):
                 raise HTTPException(400, 'Choose side views at 40 or 90 degrees.')
+            declared = [role.strip() for role in supplied_roles.split(',') if role.strip()]
+            supplied = declared or [role for role in ALL_ROLES if uploads[role] is not None]
+            if (not supplied or len(set(supplied)) != len(supplied)
+                    or any(role not in ALL_ROLES or uploads[role] is None for role in supplied)):
+                raise HTTPException(400, 'Supply one or more reference views: front, left, back or right.')
+            supplied = [role for role in ALL_ROLES if role in supplied]
+            missing = [role for role in ALL_ROLES if role not in supplied]
+            if not missing:
+                raise HTTPException(400, 'All four reference views are already supplied; nothing to generate.')
+            if any(not SHA256.fullmatch(hashes[role]) for role in supplied):
+                raise HTTPException(400, 'Refresh the reference images before generating views.')
             try:
                 inference_prompt = engine.clean_prompt(inference_prompt)
                 negative_prompt = engine.clean_prompt(negative_prompt, 'negative prompt')
@@ -160,20 +193,32 @@ def install(app, g):
                 candidate = root / identifier
                 with TemporaryDirectory(prefix='.views-', dir=root) as temporary:
                     staged = Path(temporary)
-                    dimensions = await receive_image(image, staged / SOURCE)
-                    actual = await asyncio.to_thread(file_hash, staged / SOURCE)
-                    if actual != source_sha256:
-                        raise HTTPException(409, 'The source image changed during upload. Generate views from the current image.')
+                    dimensions, actual_hashes = {}, {}
+                    for role in supplied:
+                        dimensions[role] = await receive_image(uploads[role], staged / SUPPLIED[role])
+                        actual_hashes[role] = await asyncio.to_thread(file_hash, staged / SUPPLIED[role])
+                        if actual_hashes[role] != hashes[role]:
+                            raise HTTPException(409, 'A supplied reference image changed during upload. Generate views from the current images.')
+                    primary = 'front' if 'front' in supplied else supplied[0]
+                    shutil.copyfile(staged / SUPPLIED[primary], staged / SOURCE)
                     now = time.time()
                     info = dict(source_kind=KIND, name='Reference views', created=now, expires_at=now + TTL,
-                                source_sha256=actual, source_token=source_token, side_angle=side_angle,
-                                width=dimensions[0], height=dimensions[1], output_width=RESOLUTION,
-                                output_height=RESOLUTION, inference_prompt=inference_prompt,
+                                source_sha256=actual_hashes[primary], source_token=source_token,
+                                supplied_roles=supplied, missing_roles=missing,
+                                supplied_sha256=actual_hashes,
+                                side_angle=side_angle,
+                                width=dimensions[primary][0], height=dimensions[primary][1],
+                                output_width=RESOLUTION, output_height=RESOLUTION,
+                                inference_prompt=inference_prompt,
                                 negative_prompt=negative_prompt, steps=steps, guidance=guidance,
                                 mirror=mirror, credit_cost=credit_cost())
                     write(staged / 'settings.json', info)
-                    write(staged / REQUEST, dict(source_sha256=actual, seed=12345, side_angle=side_angle,
-                                        inference_prompt=inference_prompt, negative_prompt=negative_prompt,
+                    write(staged / REQUEST, dict(source_sha256=actual_hashes[primary],
+                                        supplied_roles=supplied, missing_roles=missing,
+                                        supplied_sha256=actual_hashes, seed=12345,
+                                        side_angle=side_angle,
+                                        inference_prompt=inference_prompt,
+                                        negative_prompt=negative_prompt,
                                         steps=steps, guidance=guidance, mirror=mirror))
                     write(staged / 'status.json', dict(state='queued', stage='Waiting to generate reference views', progress=0, operation=KIND))
                     staged.rename(candidate)
@@ -181,7 +226,9 @@ def install(app, g):
                         'request_created', operation=KIND, side_angle=side_angle, mirror=mirror,
                         seed=12345, steps=steps, guidance=guidance,
                         inference_prompt=inference_prompt, negative_prompt=negative_prompt,
-                        source_sha256=actual, source_width=dimensions[0], source_height=dimensions[1],
+                        supplied_roles=supplied, missing_roles=missing, generated_roles=missing,
+                        supplied_sha256=actual_hashes,
+                        source_sha256=actual_hashes[primary],
                         output_width=RESOLUTION, output_height=RESOLUTION)
                 try:
                     if g.get('WORKSPACE_CONFIG'):
@@ -191,13 +238,17 @@ def install(app, g):
                 except Exception:
                     shutil.rmtree(candidate)
                     raise
-                return dict(id=identifier, state='queued', source_sha256=actual, source_token=source_token,
+                return dict(id=identifier, state='queued', source_sha256=actual_hashes[primary],
+                            source_token=source_token, supplied_roles=supplied,
+                            missing_roles=missing, generated_roles=missing,
+                            supplied_sha256=actual_hashes,
                             side_angle=side_angle, inference_prompt=inference_prompt,
-                            negative_prompt=negative_prompt, steps=steps, guidance=guidance, mirror=mirror,
-                            status_url=f'/api/image-views/{identifier}',
+                            negative_prompt=negative_prompt, steps=steps, guidance=guidance,
+                            mirror=mirror, status_url=f'/api/image-views/{identifier}',
                             credit_cost=info['credit_cost'], expires_at=info['expires_at'])
         finally:
-            await image.close()
+            for upload in {id(item): item for item in uploads.values() if item is not None}.values():
+                await upload.close()
 
     @app.get('/api/image-views/{identifier}')
     async def status(identifier: str):
@@ -207,7 +258,7 @@ def install(app, g):
     @app.get('/api/image-views/{identifier}/image/{role}')
     async def image_file(identifier: str, role: str, source_sha256: str = ''):
         folder, info = lookup(identifier)
-        if role not in OUTPUTS:
+        if role not in missing_roles(info):
             raise HTTPException(404)
         if source_sha256 != info['source_sha256']:
             raise HTTPException(409, 'These views belong to a different source image.')

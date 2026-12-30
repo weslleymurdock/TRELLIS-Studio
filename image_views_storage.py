@@ -8,12 +8,18 @@ SCRIPT = 'image_views_job.py'
 DIRECTORY = 'image-views'
 SOURCE = 'source-image'
 REQUEST = 'views-request.json'
-OUTPUTS = {'left': 'left.png', 'back': 'back.png', 'right': 'right.png'}
-ROLES = tuple(OUTPUTS)
+ALL_ROLES = ('front', 'left', 'back', 'right')
+OUTPUTS = {role: role + '.png' for role in ALL_ROLES}
+SUPPLIED = {role: 'supplied-' + role for role in ALL_ROLES}
+ROLES = ('left', 'back', 'right')
 RESOLUTION = 768
 TTL = 24 * 3600
 MAX_IMAGE_BYTES = 25 * 1024**2
 MAX_IMAGE_PIXELS = 40_000_000
+
+
+def azimuths(side_angle):
+    return {'front': 0, 'left': side_angle, 'back': 180, 'right': -side_angle}
 
 
 def file_hash(path):
@@ -22,9 +28,9 @@ def file_hash(path):
 
 
 def discard_outputs(folder):
-    """Remove only disposable outputs of this operation, preserving its source."""
+    """Remove only disposable generated outputs, preserving supplied views."""
     folder = Path(folder)
-    for name in (*OUTPUTS.values(), *(role + '.part.png' for role in ROLES), 'result.json'):
+    for name in (*OUTPUTS.values(), *(role + '.part.png' for role in ALL_ROLES), 'result.json'):
         path = folder / name
         if not path.is_symlink():
             path.unlink(missing_ok=True)

@@ -270,5 +270,54 @@ class ImageContracts(unittest.TestCase):
         self.assert_no_images()
 
 
+
+
+class SuppliedSubsetContracts(unittest.TestCase):
+    def test_prompts_target_only_missing_and_name_supplied_views(self):
+        prompts = views.prompts_for(90, targets=('left', 'back'),
+                                    supplied_roles=('front', 'right'))
+        self.assertEqual(tuple(prompts), ('left', 'back'))
+        for prompt in prompts.values():
+            self.assertIn('front at +0 degrees', prompt)
+            self.assertIn('right at -90 degrees', prompt)
+            self.assertIn('Use every supplied view as evidence', prompt)
+        with self.assertRaises(ValueError):
+            views.prompts_for(90, targets=('right',), supplied_roles=('front', 'right'))
+
+    def test_generate_only_missing_views_conditioned_on_all_supplied(self):
+        with TemporaryDirectory() as temporary:
+            root = Path(temporary).resolve()
+            supplied = {}
+            for role in ('front', 'right'):
+                path = root / (role + '.png')
+                Image.new('RGB', (64, 64), '#334455').save(path)
+                supplied[role] = path
+            output = root / 'outputs'; output.mkdir()
+            seen = {}
+            def pixels(prepared, spec, side_angle, seed, progress, cancelled, *args, **options):
+                seen.update(options)
+                seen['prepared_roles'] = tuple(prepared)
+                return ({role: Image.new('RGB', (768, 768), '#445566')
+                         for role in options['targets']}, {'timings_seconds': {}})
+            spec = SimpleNamespace(hashes={'base': 'pinned'}, dependencies=())
+            with patch.object(views, '_runtime_spec', return_value=spec), patch.object(
+                    views, '_generate_pixels', side_effect=pixels):
+                report = views.generate_views(supplied, output, runtime_root=root)
+            self.assertEqual(seen['targets'], ('left', 'back'))
+            self.assertEqual(seen['supplied_roles'], ('front', 'right'))
+            self.assertEqual(seen['prepared_roles'], ('front', 'right'))
+            self.assertEqual(report['supplied_roles'], ['front', 'right'])
+            self.assertEqual(report['generated_roles'], ['left', 'back'])
+            self.assertEqual([view['origin'] for view in report['views']],
+                             ['generated', 'generated'])
+            self.assertEqual([view['origin'] for view in report['supplied_views']],
+                             ['supplied', 'supplied'])
+            self.assertTrue((output / 'left.png').is_file())
+            self.assertFalse((output / 'right.png').exists())
+            with self.assertRaises(ValueError):
+                views.generate_views({role: supplied['front'] for role in views.ALL_ROLES},
+                                     output, runtime_root=root)
+
+
 if __name__ == '__main__':
     unittest.main()

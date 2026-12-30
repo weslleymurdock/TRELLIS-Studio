@@ -10,8 +10,8 @@ ROOT = Path(__file__).resolve().parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from image_views_storage import (KIND, MAX_IMAGE_BYTES, OUTPUTS, REQUEST, RESOLUTION, ROLES,
-                                 SOURCE, discard_outputs, file_hash)
+from image_views_storage import (ALL_ROLES, KIND, MAX_IMAGE_BYTES, OUTPUTS, REQUEST, RESOLUTION,
+                                 ROLES, SOURCE, SUPPLIED, azimuths, discard_outputs, file_hash)
 from studio_workspace import read, write
 from image_views_debug import ViewDebugLog
 
@@ -32,24 +32,36 @@ def run(folder):
     if settings.get('source_kind') != KIND:
         raise ValueError('Unknown image operation.')
     source = folder / SOURCE
+    supplied_roles = [role for role in ALL_ROLES if role in (request.get('supplied_roles') or ['front'])]
+    missing_roles = [role for role in ALL_ROLES if role not in supplied_roles]
+    supplied_paths = {role: folder / SUPPLIED[role] for role in supplied_roles}
+    if 'front' in supplied_roles and not supplied_paths['front'].exists():
+        supplied_paths['front'] = source
     started = time.monotonic()
     debug = ViewDebugLog(folder, request_id=folder.name)
     debug.event('job_started', operation=KIND, profile=request.get('profile'), side_angle=request.get('side_angle'),
                 mirror=request.get('mirror', False), seed=request.get('seed'), steps=request.get('steps'),
                 guidance=request.get('guidance'), inference_prompt=request.get('inference_prompt', ''),
-                negative_prompt=request.get('negative_prompt', ''), source_sha256=request.get('source_sha256'),
+                negative_prompt=request.get('negative_prompt', ''), supplied_roles=supplied_roles,
+                missing_roles=missing_roles, generated_roles=missing_roles,
+                supplied_sha256=request.get('supplied_sha256', {}), source_sha256=request.get('source_sha256'),
                 source_path=str(source), debug_mode=debug.mode)
 
     def cancelled():
         return (folder / 'cancel-requested.json').exists()
 
     def validate_source():
-        if (source.is_symlink() or source.resolve() != source or not source.is_file()
-                or file_hash(source) != request['source_sha256']
-                or request['source_sha256'] != settings['source_sha256']
+        expected = request.get('supplied_sha256') or {}
+        if (not supplied_roles or not missing_roles
                 or request.get('side_angle') != settings.get('side_angle')
-                or request.get('side_angle') not in (40, 90)):
-            raise ValueError('The source image or view angle changed. Generate views from the current image.')
+                or request.get('side_angle') not in (40, 90)
+                or source.is_symlink() or source.resolve() != source or not source.is_file()
+                or file_hash(source) != request['source_sha256']):
+            raise ValueError('The supplied reference images or view angle changed. Generate views from the current images.')
+        for role, path in supplied_paths.items():
+            if (path.is_symlink() or path.resolve() != path or not path.is_file()
+                    or expected.get(role) and file_hash(path) != expected[role]):
+                raise ValueError('A supplied reference image changed. Generate views from the current images.')
 
     def progress(message, percentage):
         if cancelled():
@@ -70,7 +82,7 @@ def run(folder):
         configure_interactive_process()
         select_gpu(ROOT)
         report = image_views.generate_views(
-                    source, folder, runtime_root=ROOT, seed=request['seed'],
+                    supplied_paths, folder, runtime_root=ROOT, seed=request['seed'],
                     side_angle=request['side_angle'],
                     user_prompt=request.get('inference_prompt', ''),
                     negative_prompt=request.get('negative_prompt', ''),
@@ -86,15 +98,15 @@ def run(folder):
         records = report.get('views')
         if (report.get('source_sha256') != request['source_sha256']
                 or report.get('side_angle') != request['side_angle']
-                or not isinstance(records, list) or len(records) != len(ROLES)):
+                or not isinstance(records, list) or len(records) != len(missing_roles)):
             raise ValueError('View generation did not return a complete matching result.')
         if any(not isinstance(item, dict) or not isinstance(item.get('role'), str) for item in records):
             raise ValueError('View generation returned invalid reference roles.')
         by_role = {item['role']: item for item in records}
-        if set(by_role) != set(ROLES):
+        if set(by_role) != set(missing_roles):
             raise ValueError('View generation returned invalid reference roles.')
-        angles = {'left': request['side_angle'], 'back': 180, 'right': -request['side_angle']}
-        for role in ROLES:
+        angles = azimuths(request['side_angle'])
+        for role in missing_roles:
             output, item = folder / OUTPUTS[role], by_role[role]
             if (item.get('filename') != OUTPUTS[role] or item.get('azimuth') != angles[role]
                     or item.get('width') != RESOLUTION or item.get('height') != RESOLUTION
@@ -112,7 +124,9 @@ def run(folder):
         if cancelled():
             raise InterruptedError('View generation cancelled.')
         result = dict(report, source_sha256=request['source_sha256'], source_token=settings['source_token'],
-                      side_angle=request['side_angle'], views=[by_role[role] for role in ROLES],
+                      side_angle=request['side_angle'], supplied_roles=supplied_roles,
+                      missing_roles=missing_roles, generated_roles=missing_roles,
+                      views=[by_role[role] for role in missing_roles],
                       operation_seconds=round(time.monotonic() - started, 3))
         debug.event('job_finished', operation_seconds=result['operation_seconds'], views=result['views'],
                     prompts=result.get('prompts'), negative_prompt=result.get('negative_prompt'),

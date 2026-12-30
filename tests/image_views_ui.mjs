@@ -4,36 +4,38 @@ import {createHash} from 'node:crypto';
 import {createImageViews} from '../web/image-views.js';
 
 const roles = ['left', 'back', 'right'];
-const names = {left: 'Left', back: 'Back', right: 'Right'};
-const png = Object.fromEntries(roles.map(role => [role, Buffer.from('transport fixture ' + role)]));
+const allRoles = ['front', 'left', 'back', 'right'];
+const names = {front: 'Front', left: 'Left', back: 'Back', right: 'Right'};
+const png = Object.fromEntries(allRoles.map(role => [role, Buffer.from('transport fixture ' + role)]));
 const hash = value => createHash('sha256').update(value).digest('hex');
 const tick = () => new Promise(resolve => setImmediate(resolve));
 const deferred = () => { let resolve; const promise = new Promise(done => { resolve = done; }); return {promise, resolve}; };
 
-function fixture({apiOverride, fetchOverride, ready = true} = {}) {
+function fixture({apiOverride, fetchOverride, ready = true, suppliedRoles = ['front']} = {}) {
   const elements = new Map();
   const ids = ['imageViewsControls','generateViews','cancelViews','previewGeneratedViews','discardGeneratedViews',
     'viewsGenerationStatus','viewsGenerationProgress','viewsGenerationHelp','viewsPreviewDialog','applyGeneratedViews',
     'closeViewsPreview','viewsReplacementNotice','viewsPreviewFront','sideAngle','profileChoice',
     'viewsZoomDialog','viewsZoomImage','viewsZoomTitle','closeViewsZoom','enlargeViewsFront',...roles.map(role=>'enlargeViews'+names[role]),
-    ...roles.flatMap(role => ['useGenerated'+names[role],'viewsPreview'+names[role],'viewsAngle'+names[role]])];
+    ...allRoles.flatMap(role => ['useGenerated'+names[role],'viewsPreview'+names[role],'viewsAngle'+names[role]])];
   for (const id of ids) elements.set(id, {id, dataset: {}, hidden: false, disabled: false, checked: false,
     textContent: '', open: false, events: {}, addEventListener(name, callback) { this.events[name] = callback; },
     removeAttribute() {}, close() { this.open = false; this.events.close?.(); }, showModal() { this.open = true; }});
-  roles.forEach(role => { elements.get('useGenerated'+names[role]).dataset.role = role; });
+  allRoles.forEach(role => { elements.get('useGenerated'+names[role]).dataset.role = role; });
   globalThis.document = {getElementById: id => elements.get(id)};
   const windowEvents = {};
   globalThis.window = {addEventListener(name, callback) { windowEvents[name] = callback; }};
   globalThis.location = {origin: 'http://studio.test'};
   const source = new File(['original front bytes'], 'source.webp', {type: 'image/webp'});
-  const files = Object.fromEntries(roles.map(role => [role, new File(['existing '+role], role+'.png', {type:'image/png'})]));
+  const files = Object.fromEntries(allRoles.map(role => [role,
+    suppliedRoles.includes(role) ? (role === 'front' ? source : new File(['existing '+role], role+'.png', {type:'image/png'})) : null]));
   const original = {...files};
   let revision = 1, profile = 'profile-a';
   const applied = [];
-  const multiview = {frontFile: source, active: true, sideAngle: 90, generationContext: 'multi',
+  const multiview = {get frontFile() { return files.front; }, active: true, sideAngle: 90, generationContext: 'multi',
     get referenceRevision() { return revision; }, referenceFile(role) { return files[role] || null; },
     applyGeneratedViews(selected, expected) {
-      assert.equal(expected.source, this.frontFile);
+      for (const [role, file] of Object.entries(expected.supplied)) assert.equal(files[role], file);
       assert.equal(expected.angle, this.sideAngle);
       if (expected.revision !== revision) return false;
       Object.assign(files, selected); revision++; applied.push({...selected}); return true;
@@ -44,12 +46,13 @@ function fixture({apiOverride, fetchOverride, ready = true} = {}) {
     calls.push([url,options]);
     if (url.endsWith('/options')) return {ready,credit_cost:1,message:ready?'':'UltraTex is missing.'};
     if (url === '/api/image-views' && options?.method === 'POST') submitted = {id:'operation1',
-      source_sha256:options.body.get('source_sha256'),source_token:options.body.get('source_token'),side_angle:Number(options.body.get('side_angle'))};
+      source_sha256:options.body.get('source_sha256'),source_token:options.body.get('source_token'),side_angle:Number(options.body.get('side_angle')),
+      supplied_roles:(options.body.get('supplied_roles') || 'front').split(',')};
     const overridden = apiOverride?.(url, options, submitted);
     if (overridden !== undefined) return overridden;
     if (url.endsWith('/cancel')) return {state:'cancelled'};
     if (url === '/api/image-views') return {...submitted,state:'queued'};
-    return {...submitted,state:'done',views:roles.map(role => ({role,azimuth:{left:submitted.side_angle,back:180,right:-submitted.side_angle}[role],
+    return {...submitted,state:'done',views:allRoles.filter(role => !submitted.supplied_roles.includes(role)).map(role => ({role,azimuth:{front:0,left:submitted.side_angle,back:180,right:-submitted.side_angle}[role],
       image_url:`/api/image-views/operation1/image/${role}?source_sha256=${submitted.source_sha256}`,
       output_sha256:hash(png[role]),width:768,height:768}))};
   };
@@ -70,9 +73,9 @@ test('completed views stay outside the form until explicit selection, and only c
   roles.forEach(role=>assert.equal(f.elements.get('useGenerated'+names[role]).checked,false));
   assert.equal(f.elements.get('applyGeneratedViews').disabled,true);
   const back=f.elements.get('useGeneratedBack'); back.checked=true; back.events.change();
-  assert.match(f.elements.get('viewsReplacementNotice').textContent,/replaces the current back/);
+  assert.match(f.elements.get('viewsReplacementNotice').textContent,/Supplied views are kept unchanged/);
   f.tool.applySelected();
-  assert.equal(f.multiview.frontFile,f.source); assert.equal(f.files.left,f.original.left); assert.equal(f.files.right,f.original.right);
+  assert.equal(f.multiview.frontFile,f.source); assert.equal(f.files.left,null); assert.equal(f.files.right,null);
   assert.deepEqual(Buffer.from(await f.files.back.arrayBuffer()),png.back); assert.equal(f.applied.length,1);
   f.tool.openPreview();
   assert.equal(f.elements.get('viewsPreviewDialog').open,true);
@@ -96,8 +99,8 @@ test('40-degree profiles submit and review their current angle, with an enlarged
   await tick();await f.tool.start();
   const post=f.calls.find(([url])=>url==='/api/image-views')[1].body;
   assert.equal(post.get('side_angle'),'40');
-  assert.equal(f.elements.get('viewsAngleLeft').textContent,'40° requested');
-  assert.equal(f.elements.get('viewsAngleRight').textContent,'-40° requested');
+  assert.equal(f.elements.get('viewsAngleLeft').textContent,'Generated · 40° requested');
+  assert.equal(f.elements.get('viewsAngleRight').textContent,'Generated · -40° requested');
   f.elements.get('enlargeViewsRight').events.click();
   assert.equal(f.elements.get('viewsZoomDialog').open,true);
   assert.equal(f.elements.get('viewsZoomImage').src,f.elements.get('viewsPreviewRight').src);
@@ -117,13 +120,13 @@ test('a manually replaced reference invalidates a completed selection before app
 });
 
 test('source, profile, mode and angle changes cancel late POST replies rather than accepting stale previews', async () => {
-  for (const change of [f=>{f.multiview.frontFile=new File(['new'],'new.png');},f=>{f.multiview.sideAngle=40;},
+  for (const change of [f=>{f.replace('front',new File(['new'],'new.png'));},f=>{f.multiview.sideAngle=40;},
     f=>{f.multiview.active=false;},f=>{f.setProfile('profile-b');}]) {
     const posted=deferred(), reply=deferred();
     const f=fixture({apiOverride(url,options,submitted) { if(url==='/api/image-views'){posted.resolve(submitted);return reply.promise;} }});
     await tick(); const pending=f.tool.start(); const submitted=await posted.promise;
     change(f); f.tool.sync(); reply.resolve(submitted); await pending;
-    assert.equal(f.applied.length,0); assert.deepEqual(f.files,f.original);
+    assert.equal(f.applied.length,0);
     assert.ok(f.calls.some(([url])=>url.endsWith('/operation1/cancel')));
     assert.equal(f.elements.get('viewsPreviewDialog').open,false);
   }
@@ -147,7 +150,7 @@ test('invalid source, angle, role set, URL or output hash cannot become selectab
   for(const alter of alterations){
     const f=fixture({apiOverride(url,options,submitted){
       if(url==='/api/image-views/operation1')return alter({...submitted,state:'done',views:roles.map(role=>({role,
-        azimuth:{left:90,back:180,right:-90}[role],image_url:`/api/image-views/operation1/image/${role}?source_sha256=${submitted.source_sha256}`,
+        azimuth:{front:0,left:90,back:180,right:-90}[role],image_url:`/api/image-views/operation1/image/${role}?source_sha256=${submitted.source_sha256}`,
         output_sha256:hash(png[role]),width:768,height:768}))});
     }});
     await tick();await f.tool.start(); assert.equal(f.applied.length,0);assert.deepEqual(f.files,f.original);
@@ -174,4 +177,21 @@ test('single-image profiles and unavailable components cannot submit view genera
     const f=fixture({ready});if(ready)f.multiview.active=false;
     await tick();await f.tool.start();assert.ok(!f.calls.some(([url])=>url==='/api/image-views'));
   }
+});
+
+
+test('supplied front and right generate only left and back, supplied marked in preview', async () => {
+  const f=fixture({suppliedRoles:['front','right']});
+  await tick(); await f.tool.start();
+  const post=f.calls.find(([url])=>url==='/api/image-views')[1].body;
+  assert.equal(post.get('supplied_roles'),'front,right');
+  assert.ok(post.get('front_image')); assert.ok(post.get('right_image'));
+  assert.equal(post.get('left_image'),null); assert.equal(post.get('back_image'),null);
+  assert.equal(f.elements.get('viewsPreviewDialog').open,true);
+  assert.equal(f.elements.get('useGeneratedFront').disabled,true);
+  assert.equal(f.elements.get('useGeneratedRight').disabled,true);
+  assert.equal(f.elements.get('useGeneratedLeft').disabled,false);
+  assert.match(f.elements.get('viewsAngleRight').textContent,/Supplied/);
+  assert.match(f.elements.get('viewsAngleLeft').textContent,/Generated/);
+  assert.equal(f.applied.length,0);
 });

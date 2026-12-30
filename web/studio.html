@@ -139,14 +139,14 @@
 <p id="directInputHint" class="hint" aria-live="polite" hidden></p>
 <section id="imageViewsControls" class="image-views-controls" aria-label="Generate reference views" hidden>
   <div class="views-generation-actions">
-    <button id="generateViews" type="button" class="secondary" disabled>Generate views</button>
+    <button id="generateViews" type="button" class="secondary" disabled>Generate remaining views</button>
     <button id="cancelViews" type="button" class="secondary" hidden>Cancel</button>
     <button id="previewGeneratedViews" type="button" class="secondary" hidden>Review generated views</button>
     <button id="discardGeneratedViews" type="button" class="quiet" hidden>Discard previews</button>
   </div>
-  <p id="viewsGenerationHelp" class="hint">Create left, back and right views from your original front image, then choose which ones to use.</p>
-  <label class="field">Inference prompt (optional)<textarea id="viewsInferencePrompt" rows="3" maxlength="2000" placeholder="Describe unseen sides and where side-specific parts belong. Never mirror."></textarea></label>
-  <label class="field">Negative prompt (optional)<input id="viewsNegativePrompt" type="text" maxlength="2000" placeholder="mirrored, duplicated battery, symmetric copy"></label>
+  <p id="viewsGenerationHelp" class="hint">Add one or more reference views. Only the missing views are generated, conditioned on every supplied view.</p>
+  <label class="field">Inference prompt (optional)<textarea id="viewsInferencePrompt" rows="3" maxlength="2000" placeholder="Describe unseen sides and where side-specific details belong, for example a marking or attachment that exists on only one side."></textarea></label>
+  <label class="field">Negative prompt (optional)<input id="viewsNegativePrompt" type="text" maxlength="2000" placeholder="mirrored, duplicated side-specific part, symmetric copy"></label>
   <label class="field"><input id="viewsMirror" type="checkbox"> Mirror? Mirror known side (symmetric subjects only)</label>
   <div class="views-sampling">
     <label class="field">Steps<input id="viewsSteps" type="number" min="10" max="50" step="1" value="25"></label>
@@ -483,9 +483,9 @@
     <div><span class="eyebrow">REFERENCE VIEWS</span><h2 id="viewsPreviewTitle">Choose generated views</h2></div>
     <button id="closeViewsPreview" type="button" class="secondary">Close</button>
   </header>
-  <p id="viewsPreviewHelp" class="hint">These views are inferred from one image. Check angles, pose and asymmetric parts, then select the views you want to use.</p>
+  <p id="viewsPreviewHelp" class="hint">Generated views are inferred from the supplied views, which are marked and kept unchanged. Check angles, pose and asymmetric details, then select the generated views you want to use.</p>
   <div class="views-preview-images">
-    <figure class="views-preview-original"><button id="enlargeViewsFront" type="button" class="views-preview-enlarge" aria-label="Enlarge front reference"><svg class="ui-icon" aria-hidden="true"><use href="/web/icons.svg#fit"/></svg><img id="viewsPreviewFront" alt="Original front reference"></button><figcaption><strong>Original front</strong><small>Kept as supplied</small></figcaption></figure>
+    <figure class="views-preview-original"><button id="enlargeViewsFront" type="button" class="views-preview-enlarge" aria-label="Enlarge front reference"><svg class="ui-icon" aria-hidden="true"><use href="/web/icons.svg#fit"/></svg><img id="viewsPreviewFront" alt="Original front reference"></button><figcaption><label><input id="useGeneratedFront" type="checkbox" data-role="front">Use front view</label><small id="viewsAngleFront"></small></figcaption></figure>
     <figure><button id="enlargeViewsLeft" type="button" class="views-preview-enlarge" aria-label="Enlarge left reference"><svg class="ui-icon" aria-hidden="true"><use href="/web/icons.svg#fit"/></svg><img id="viewsPreviewLeft" alt="Generated left reference"></button><figcaption><label><input id="useGeneratedLeft" type="checkbox" data-role="left">Use left view</label><small id="viewsAngleLeft"></small></figcaption></figure>
     <figure><button id="enlargeViewsBack" type="button" class="views-preview-enlarge" aria-label="Enlarge back reference"><svg class="ui-icon" aria-hidden="true"><use href="/web/icons.svg#fit"/></svg><img id="viewsPreviewBack" alt="Generated back reference"></button><figcaption><label><input id="useGeneratedBack" type="checkbox" data-role="back">Use back view</label><small id="viewsAngleBack"></small></figcaption></figure>
     <figure><button id="enlargeViewsRight" type="button" class="views-preview-enlarge" aria-label="Enlarge right reference"><svg class="ui-icon" aria-hidden="true"><use href="/web/icons.svg#fit"/></svg><img id="viewsPreviewRight" alt="Generated right reference"></button><figcaption><label><input id="useGeneratedRight" type="checkbox" data-role="right">Use right view</label><small id="viewsAngleRight"></small></figcaption></figure>

@@ -30,6 +30,7 @@ DEFAULT_SEED = 12345
 RESOLUTION = 768
 SIDE_ANGLES = (40, 90)
 ROLES = ('left', 'back', 'right')
+ALL_ROLES = ('front', 'left', 'back', 'right')
 MAX_SOURCE_BYTES = base.MAX_SOURCE_BYTES
 MAX_SOURCE_PIXELS = base.MAX_SOURCE_PIXELS
 MIN_SOURCE_EDGE = base.MIN_SOURCE_EDGE
@@ -42,7 +43,8 @@ BACKGROUND = (128, 128, 128)
 # The generic camera/attachment recipe accepted in the local comparison. There
 # are no subject names, object classes, accessories or source colors in it.
 COMMON_PROMPT = (
-    'Exactly the same subject or assembly as the reference. Treat the reference camera as FRONT, azimuth 0 degrees. '
+    'Exactly the same subject or assembly as the supplied reference views. '
+    'Each supplied reference shows the same fixed assembly from its stated camera azimuth. '
     'Move only the camera around one FIXED three-dimensional assembly. '
     'Keep geometry, proportions, pose, articulation, component identities and relative positions unchanged. '
     'Every asymmetric detail stays on the SAME PHYSICAL SIDE of the subject, regardless of its position in the new image. '
@@ -60,6 +62,7 @@ COMMON_PROMPT = (
     'One subject or assembly, one view, no sheet, text, labels or watermark. '
 )
 VIEWS_90 = {
+    'front': 'Target camera: FRONT, azimuth 0 degrees. Look straight at the front. Strict front view, not three-quarter. ',
     'left': "Target camera: LEFT side, +90 degrees from reference FRONT. The assembly's original front-facing direction now points toward the LEFT edge of this image. Strict side view, not three-quarter. ",
     'back': 'Target camera: BACK, 180 degrees opposite reference FRONT. Look straight toward the rear. Original front-facing surfaces are naturally occluded, not reproduced on the back. Strict rear view, not three-quarter. ',
     'right': "Target camera: RIGHT side, -90 degrees from reference FRONT. The assembly's original front-facing direction now points toward the RIGHT edge of this image. Strict side view, not three-quarter. ",
@@ -129,7 +132,19 @@ def _sampling(steps, guidance):
     return steps, float(guidance)
 
 
-def prompts_for(side_angle=90, user_prompt='', mirror=False):
+def azimuths(side_angle=90):
+    angle = _angle(side_angle)
+    return {'front': 0, 'left': angle, 'back': 180, 'right': -angle}
+
+
+def _roles(value, label):
+    roles = tuple(value or ())
+    if not roles or len(set(roles)) != len(roles) or any(role not in ALL_ROLES for role in roles):
+        raise ValueError(f'Choose valid {label} reference views.')
+    return tuple(role for role in ALL_ROLES if role in roles)
+
+
+def prompts_for(side_angle=90, user_prompt='', mirror=False, targets=None, supplied_roles=('front',)):
     """Return camera instructions, optionally anchored by user subject details."""
     angle = _angle(side_angle)
     user_prompt = clean_prompt(user_prompt)
@@ -143,22 +158,31 @@ def prompts_for(side_angle=90, user_prompt='', mirror=False):
     if type(mirror) is not bool:
         raise ValueError('Choose whether mirroring the known side is allowed.')
     subject = (f'Subject details supplied by the user, describing the same fixed assembly: {user_prompt}. '
-               'Use these details only to infer surfaces the reference does not show; never contradict '
-               'the reference image or move a detail to the opposite physical side. ') if user_prompt else ''
+               'Use these details only to infer surfaces the supplied references do not show; never contradict '
+               'the supplied reference images or move a detail to the opposite physical side. ') if user_prompt else ''
     subject += ('The subject is symmetric: the unseen side may mirror the known side. ' if mirror else
                 'ANTI-MIRRORING: the subject is asymmetric. Do not mirror, flip or copy the known side onto '
                 'the unseen side, and do not duplicate side-specific parts on both sides. Infer the opposite '
                 'side as a different arrangement consistent with the construction and with any subject details '
                 'supplied by the user; side-specific components belong only on their original physical side. ')
-    return {role: 'Generate one image of the complete subject or assembly. ' + views[role] + subject + COMMON_PROMPT
-            for role in ROLES}
+    targets = _roles(targets or ROLES, 'target')
+    supplied_roles = _roles(supplied_roles, 'supplied')
+    if set(targets) & set(supplied_roles):
+        raise ValueError('Supplied reference views cannot also be generated.')
+    angles = azimuths(angle)
+    supplied = ('Supplied reference views, in order: ' + ', '.join(
+        f'{role} at {angles[role]:+d} degrees' for role in supplied_roles) +
+        '. Use every supplied view as evidence for the same fixed assembly; '
+        'parts visible in any supplied view keep their original physical side and position. ')
+    return {role: 'Generate one image of the complete subject or assembly. ' + views[role] + supplied + subject + COMMON_PROMPT
+            for role in targets}
 
 
 def availability(runtime_root):
     """Read installed pins without importing Pillow, Torch or creating CUDA."""
     report = dict(available=False, reason='', method=METHOD, recipe_version=RECIPE_VERSION,
                   steps=STEPS, guidance=GUIDANCE, seed=DEFAULT_SEED, output_resolution=RESOLUTION,
-                  side_angles=list(SIDE_ANGLES), roles=list(ROLES), prompt_supported=True, mirror_supported=True, mirror_default=False,
+                  side_angles=list(SIDE_ANGLES), roles=list(ROLES), all_roles=list(ALL_ROLES), supplied_views_supported=True, multi_reference_conditioning=True, prompt_supported=True, mirror_supported=True, mirror_default=False,
                   max_prompt_chars=MAX_PROMPT_CHARS, steps_range=list(STEPS_RANGE),
                   guidance_range=list(GUIDANCE_RANGE), min_free_ram_bytes=MIN_FREE_RAM,
                   max_source_bytes=MAX_SOURCE_BYTES, max_source_pixels=MAX_SOURCE_PIXELS,
@@ -220,9 +244,11 @@ def _sample(backend, model, reference, text, negative, seed, checkpoint, steps=S
     torch, device, dtype = backend.torch, reference.device, backend.torch.bfloat16
     height, width = reference.shape[-2:]
     count = height * width
-    reference = reference.flatten(2).transpose(1, 2).to(dtype)
+    references = reference if isinstance(reference, (list, tuple)) else [reference]
+    reference = torch.cat([item.flatten(2).transpose(1, 2).to(dtype) for item in references], dim=1)
     positions = torch.cat((base._image_ids(torch, height, width, 0, device),
-                           base._image_ids(torch, height, width, 10, device)), dim=1)
+                           *(base._image_ids(torch, height, width, 10 * (index + 1), device)
+                             for index in range(len(references)))), dim=1)
     generator = torch.Generator(device='cpu').manual_seed(seed)
     current = torch.randn((1, 128, height, width), generator=generator, dtype=torch.float32)
     current = current.flatten(2).transpose(1, 2).to(device)
@@ -244,8 +270,9 @@ def _sample(backend, model, reference, text, negative, seed, checkpoint, steps=S
     return current.transpose(1, 2).reshape(1, 128, height, width).cpu()
 
 
-def _generate_pixels(prepared, spec, side_angle, seed, progress, cancelled,
-                     user_prompt='', negative_prompt='', steps=STEPS, guidance=GUIDANCE, mirror=False, debug=None):
+def _generate_pixels(prepared_by_role, spec, side_angle, seed, progress, cancelled,
+                     user_prompt='', negative_prompt='', steps=STEPS, guidance=GUIDANCE, mirror=False, debug=None,
+                     targets=ROLES, supplied_roles=('front',)):
     from PIL import Image
 
     backend = base._load_backend(spec)
@@ -256,13 +283,16 @@ def _generate_pixels(prepared, spec, side_angle, seed, progress, cancelled,
     device, dtype = torch.device('cuda:0'), torch.bfloat16
     timings, images = {}, {}
     emit = debug.event if debug is not None else (lambda *a, **k: None)
-    composed = prompts_for(side_angle, user_prompt, mirror)
+    composed = prompts_for(side_angle, user_prompt, mirror, targets=targets, supplied_roles=supplied_roles)
+    prepared = prepared_by_role[supplied_roles[0]]
     emit('flux_inputs_composed', method=METHOD, recipe_version=RECIPE_VERSION, side_angle=side_angle,
          mirror=mirror, seed=seed, steps=steps, guidance=guidance, resolution=RESOLUTION,
          sampler='euler', scheduler='flux2_empirical', denoise=1.0, reference_position=10,
          user_prompt=user_prompt, negative_prompt=negative_prompt,
          negative_prompt_sha256=prompt_fields('negative', negative_prompt)['prompt_sha256'],
-         prompts=[prompt_fields(role, composed[role]) for role in ROLES],
+         supplied_roles=list(supplied_roles), generated_roles=list(targets), missing_roles=list(targets),
+         reference_count=len(supplied_roles), reference_positions=[10 * (i + 1) for i in range(len(supplied_roles))],
+         prompts=[prompt_fields(role, composed[role]) for role in targets],
          model_sha256=getattr(spec, 'hashes', None),
          source_size=list(prepared.original_size), processing_size=list(prepared.image.size),
          content_box=list(prepared.content_box), alpha_composited=prepared.alpha_composited)
@@ -301,16 +331,18 @@ def _generate_pixels(prepared, spec, side_angle, seed, progress, cancelled,
             del encoder, embedding
             gc.collect()
             torch.cuda.empty_cache()
-            checkpoint('Encoding the original reference image', 11)
+            checkpoint('Encoding the supplied reference images', 11)
             start = perf_counter()
             vae = base._load_base_vae(backend, spec.assets).to(device)
-            pixels = torch.from_numpy(backend.np.asarray(prepared.image, dtype=backend.np.float32) / 255)[None]
-            reference = vae.encode(pixels.to(device)).cpu()
-            del pixels
+            reference = []
+            for role in supplied_roles:
+                pixels = torch.from_numpy(backend.np.asarray(prepared_by_role[role].image, dtype=backend.np.float32) / 255)[None]
+                reference.append(vae.encode(pixels.to(device)).cpu())
+                del pixels
             vae.to('cpu')
             torch.cuda.empty_cache()
             timed('reference_encoding', start)
-            emit('reference_encoded', latent_shape=list(reference.shape), seconds=timings.get('reference_encoding'))
+            emit('reference_encoded', supplied_roles=list(supplied_roles), reference_count=len(reference), latent_shapes=[list(item.shape) for item in reference], seconds=timings.get('reference_encoding'))
             checkpoint('Loading the local reference-view generator', 13)
             start = perf_counter()
             model = models.load_klein_gguf(spec.assets, backend.flux_source, backend.dequant, None,
@@ -320,19 +352,19 @@ def _generate_pixels(prepared, spec, side_angle, seed, progress, cancelled,
             backend.flux_source._SPARSE_ATTENTION = None
             timed('backbone_load', start)
             emit('flux_backbone_loaded', seconds=timings.get('backbone_load'), model_sha256=getattr(spec, 'hashes', None))
-            for view_index, role in enumerate(ROLES):
-                base_progress = 14 + view_index * 27
+            for view_index, role in enumerate(targets):
+                base_progress = 14 + view_index * (81 / max(1, len(targets)))
                 def sample_progress(step):
                     checkpoint(f'Creating {role} reference ({step}/{steps})',
-                               base_progress + 24 * (step - 1) / steps)
+                               base_progress + (81 / max(1, len(targets)) - 3) * (step - 1) / steps)
                 emit('view_sampling_started', role=role, seed=seed, steps=steps, guidance=guidance,
                      mirror=mirror, **{k: v for k, v in prompt_fields(role, composed[role]).items() if k != 'role'})
                 start = perf_counter()
-                latent = _sample(backend, model, reference.to(device, dtype), texts[role], texts['negative'],
+                latent = _sample(backend, model, [item.to(device, dtype) for item in reference], texts[role], texts['negative'],
                                  seed, sample_progress, steps, guidance)
                 timed(role + '_sampling', start)
                 emit('view_sampling_finished', role=role, seconds=timings.get(role + '_sampling'))
-                checkpoint('Decoding the ' + role + ' reference', base_progress + 25)
+                checkpoint('Decoding the ' + role + ' reference', base_progress + 81 / max(1, len(targets)) - 2)
                 start = perf_counter()
                 pixels = vae.to(device).decode(latent.to(device, dtype))[0].cpu().float().numpy()
                 images[role] = Image.fromarray(backend.np.uint8(backend.np.clip(pixels * 255 + .5, 0, 255)))
@@ -358,7 +390,12 @@ def _generate_pixels(prepared, spec, side_angle, seed, progress, cancelled,
 def generate_views(source, output_dir, *, runtime_root, side_angle=90, seed=DEFAULT_SEED,
                    user_prompt='', negative_prompt='', steps=STEPS, guidance=GUIDANCE, mirror=False,
                    progress=None, cancelled=None, debug=None):
-    """Create all three candidate PNGs, or leave no output from this attempt."""
+    """Generate only missing views from one or more supplied reference views.
+
+    ``source`` is either a single front-reference path (legacy) or a mapping
+    of role to path for any nonempty proper subset of ALL_ROLES. Supplied
+    views are preserved unchanged and condition every generated view.
+    """
     progress, cancelled = progress or (lambda *_: None), cancelled or (lambda: False)
     emit = debug.event if debug is not None else (lambda *a, **k: None)
     _check_cancelled(cancelled)
@@ -368,21 +405,33 @@ def generate_views(source, output_dir, *, runtime_root, side_angle=90, seed=DEFA
     steps, guidance = _sampling(steps, guidance)
     if type(seed) is not int or not 0 <= seed <= 2147483647:
         raise ValueError('Choose a reference-view seed between 0 and 2147483647.')
-    source = _ordinary(Path(source))
-    if not 0 < source.stat().st_size <= MAX_SOURCE_BYTES:
-        raise ValueError('Source images must be nonempty and at most 25 MB.')
+    supplied = {'front': source} if not isinstance(source, dict) else dict(source)
+    supplied_roles = _roles(tuple(supplied), 'supplied')
+    targets = tuple(role for role in ALL_ROLES if role not in supplied_roles)
+    if not targets:
+        raise ValueError('All four reference views are already supplied; nothing to generate.')
+    sources = {}
+    for role in supplied_roles:
+        path = _ordinary(Path(supplied[role]))
+        if not 0 < path.stat().st_size <= MAX_SOURCE_BYTES:
+            raise ValueError('Source images must be nonempty and at most 25 MB.')
+        sources[role] = path
     output_dir = _ordinary(Path(output_dir), directory=True)
-    targets = {role: output_dir / (role + '.png') for role in ROLES}
-    if any(path.exists() or path.is_symlink() or path == source for path in targets.values()):
-        raise ValueError('Reference-view outputs must be new files and preserve their source.')
+    targets_by_role = {role: output_dir / (role + '.png') for role in targets}
+    if any(path.exists() or path.is_symlink() or path in sources.values()
+           for path in targets_by_role.values()):
+        raise ValueError('Reference-view outputs must be new files and preserve their sources.')
     start = perf_counter()
-    before = _snapshot(source, cancelled)
-    prepared = prepare_source(source)
-    emit('generation_started', source_path=str(source), source_sha256=before[-1], source_bytes=source.stat().st_size,
-         source_size=list(prepared.original_size), processing_size=list(prepared.image.size),
-         content_box=list(prepared.content_box), side_angle=side_angle, mirror=mirror, seed=seed,
-         steps=steps, guidance=guidance, user_prompt=user_prompt, negative_prompt=negative_prompt,
-         output_dir=str(output_dir))
+    before = {role: _snapshot(path, cancelled) for role, path in sources.items()}
+    prepared = {role: prepare_source(path) for role, path in sources.items()}
+    primary = 'front' if 'front' in sources else supplied_roles[0]
+    emit('generation_started', supplied_roles=list(supplied_roles), generated_roles=list(targets),
+         missing_roles=list(targets),
+         supplied=[dict(role=role, source_path=str(sources[role]), source_sha256=before[role][-1],
+                        source_bytes=sources[role].stat().st_size,
+                        source_size=list(prepared[role].original_size)) for role in supplied_roles],
+         side_angle=side_angle, mirror=mirror, seed=seed, steps=steps, guidance=guidance,
+         user_prompt=user_prompt, negative_prompt=negative_prompt, output_dir=str(output_dir))
     progress('Checking the local reference-view generator', 2)
     spec = _runtime_spec(runtime_root, verify_weights=True, cancelled=cancelled)
     _check_cancelled(cancelled)
@@ -392,58 +441,77 @@ def generate_views(source, output_dir, *, runtime_root, side_angle=90, seed=DEFA
     published = []
     try:
         with TemporaryDirectory(prefix='image-views-', dir=work) as temporary:
-            images, details = _generate_pixels(prepared, spec, side_angle, seed, progress, cancelled,
-                                               user_prompt, negative_prompt, steps, guidance, mirror, debug=debug)
+            images, details = _generate_pixels(
+                prepared, spec, side_angle, seed, progress, cancelled, user_prompt,
+                negative_prompt, steps, guidance, mirror, debug=debug,
+                targets=targets, supplied_roles=supplied_roles)
             _check_cancelled(cancelled)
-            if set(images) != set(ROLES):
+            if set(images) != set(targets):
                 raise ValueError('The reference-view generator returned an incomplete set of images.')
-            views = []
-            azimuths = dict(left=side_angle, back=180, right=-side_angle)
-            for role, target in targets.items():
+            views, angles = [], azimuths(side_angle)
+            for role, target in targets_by_role.items():
                 _check_cancelled(cancelled)
                 image = images[role]
                 if image.size != (RESOLUTION, RESOLUTION):
                     raise ValueError('The reference-view generator returned unexpected image dimensions.')
                 candidate = Path(temporary) / target.name
-                # Novel views cannot reuse the original front's silhouette mask.
                 image.convert('RGB').save(candidate, format='PNG')
                 if candidate.stat().st_size > MAX_SOURCE_BYTES:
                     raise ValueError('A generated view exceeds the 25 MB reference limit.')
-                record = dict(role=role, filename=target.name, sha256=base._file_sha(candidate, cancelled),
-                              width=RESOLUTION, height=RESOLUTION, azimuth=azimuths[role])
+                record = dict(role=role, filename=target.name, origin='generated',
+                              sha256=base._file_sha(candidate, cancelled),
+                              width=RESOLUTION, height=RESOLUTION, azimuth=angles[role])
                 views.append(record)
-                emit('view_output_ready', output_path=str(target), output_bytes=candidate.stat().st_size, **record)
-            if before != _snapshot(source, cancelled):
-                raise ValueError('The source image changed while generating its reference views.')
-            for role, target in targets.items():
-                progress('Saving the ' + role + ' reference', 96 + len(published))
+                emit('view_output_ready', output_path=str(target),
+                     output_bytes=candidate.stat().st_size, **record)
+            if before != {role: _snapshot(path, cancelled) for role, path in sources.items()}:
+                raise ValueError('The source image changed while generating views.')
+            for index, (role, target) in enumerate(targets_by_role.items()):
+                progress('Saving the ' + role + ' reference', 96 + index)
                 _check_cancelled(cancelled)
                 if target.exists() or target.is_symlink():
                     raise ValueError('A reference-view output file already exists.')
-                # Exclusive creation also prevents an overwrite race on POSIX,
-                # where rename would otherwise replace an existing target.
                 with target.open('xb') as output:
                     published.append(target)
                     with (Path(temporary) / target.name).open('rb') as candidate:
                         shutil.copyfileobj(candidate, output, length=1024**2)
             progress('Reference views ready for review', 100)
             _check_cancelled(cancelled)
-            if before != _snapshot(source, cancelled):
-                raise ValueError('The source image changed while generating its reference views.')
-        emit('generation_finished', elapsed_seconds=round(perf_counter() - start, 3), views=views, **details)
-        return dict(state='done', method=METHOD, recipe_version=RECIPE_VERSION, side_angle=side_angle,
-                    seed=seed, steps=steps, guidance=guidance, resolution=RESOLUTION,
-                    user_prompt=user_prompt, mirror=mirror, prompts=prompts_for(side_angle, user_prompt, mirror),
+            if before != {role: _snapshot(path, cancelled) for role, path in sources.items()}:
+                raise ValueError('The source image changed while generating views.')
+        supplied_views = [dict(role=role, origin='supplied', azimuth=angles[role],
+                               sha256=before[role][-1],
+                               width=prepared[role].original_size[0],
+                               height=prepared[role].original_size[1])
+                          for role in supplied_roles]
+        emit('generation_finished', elapsed_seconds=round(perf_counter() - start, 3),
+             supplied_roles=list(supplied_roles), generated_roles=list(targets),
+             views=views, supplied_views=supplied_views, **details)
+        return dict(state='done', method=METHOD, recipe_version=RECIPE_VERSION,
+                    side_angle=side_angle, seed=seed, steps=steps, guidance=guidance,
+                    resolution=RESOLUTION, user_prompt=user_prompt, mirror=mirror,
+                    prompts=prompts_for(side_angle, user_prompt, mirror, targets=targets,
+                                        supplied_roles=supplied_roles),
                     negative_prompt=negative_prompt, sampler='euler',
-                    scheduler='flux2_empirical', denoise=1.0, reference_position=10,
-                    source_sha256=before[-1], source_unchanged=True, source_size=list(prepared.original_size),
-                    processing_size=list(prepared.image.size), content_box=list(prepared.content_box),
-                    alpha_composited=prepared.alpha_composited, alpha_restored=False,
-                    adapters_applied=False, texture_decoder_applied=False, model_sha256=spec.hashes,
-                    views=views, elapsed_seconds=round(perf_counter() - start, 3), **details)
+                    scheduler='flux2_empirical', denoise=1.0,
+                    reference_positions=[10 * (i + 1) for i in range(len(supplied_roles))],
+                    supplied_roles=list(supplied_roles), generated_roles=list(targets),
+                    missing_roles=list(targets), supplied_views=supplied_views,
+                    source_sha256=before[primary][-1],
+                    supplied_sha256={role: before[role][-1] for role in supplied_roles},
+                    source_unchanged=True,
+                    source_size=list(prepared[primary].original_size),
+                    processing_size=list(prepared[primary].image.size),
+                    content_box=list(prepared[primary].content_box),
+                    alpha_composited=prepared[primary].alpha_composited, alpha_restored=False,
+                    adapters_applied=False, texture_decoder_applied=False,
+                    model_sha256=spec.hashes, views=views,
+                    elapsed_seconds=round(perf_counter() - start, 3), **details)
     except Exception as error:
         if debug is not None:
-            debug.error('generation_failed', error, mirror=mirror, seed=seed, steps=steps, guidance=guidance)
+            debug.error('generation_failed', error, mirror=mirror, seed=seed, steps=steps,
+                        guidance=guidance, supplied_roles=list(supplied_roles),
+                        generated_roles=list(targets))
         for path in published:
             if not path.is_symlink():
                 path.unlink(missing_ok=True)

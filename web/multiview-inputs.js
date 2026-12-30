@@ -343,9 +343,10 @@ export function createMultiviewInputs({ changed, invalid }) {
     referenceFile(role) { return slots.get(role)?.file || null; },
     applyGeneratedViews(files, expected) {
       const entries = Object.entries(files);
-      if (!isMulti() || slots.get('front').file !== expected.source || referenceRevision !== expected.revision
+      const supplied = expected.supplied || {front: expected.source};
+      if (!isMulti() || Object.entries(supplied).some(([role, file]) => slots.get(role)?.file !== file)
           || (directRoles ? 90 : Number($('sideAngle').value)) !== expected.angle || !entries.length
-          || entries.some(([role, file]) => !roles.slice(1).includes(role) || !activeRoles().includes(role)
+          || entries.some(([role, file]) => supplied[role] || !roles.includes(role) || !activeRoles().includes(role)
             || !file || file.type !== 'image/png' || !file.size || file.size > limit)) return false;
       // Validate the entire selection first, then change all slots before notifying consumers.
       for (const [role, file] of entries) setFile(role, file);

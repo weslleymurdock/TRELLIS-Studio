@@ -1,7 +1,8 @@
 import {referenceDigest, referenceToken} from './reference-integrity.js';
 const byId = id => document.getElementById(id);
 const roles = ['left', 'back', 'right'];
-const names = {left: 'Left', back: 'Back', right: 'Right'};
+const allRoles = ['front', 'left', 'back', 'right'];
+const names = {front: 'Front', left: 'Left', back: 'Back', right: 'Right'};
 const terminal = new Set(['done', 'error', 'cancelled']);
 
 /** Keep generated views outside the form until the user selects and applies them. */
@@ -12,7 +13,7 @@ export function createImageViews({api, multiview, blocked = () => false, context
   const preview = byId('previewGeneratedViews'), discardButton = byId('discardGeneratedViews');
   const status = byId('viewsGenerationStatus'), progress = byId('viewsGenerationProgress');
   const dialog = byId('viewsPreviewDialog'), applyButton = byId('applyGeneratedViews');
-  const choices = roles.map(role => byId('useGenerated' + names[role]));
+  const choices = allRoles.map(role => byId('useGenerated' + names[role]));
   let availability = null, checking = null, checkedAt = 0;
   let operation = null, completed = null, epoch = 0, timer = null, applying = false;
   let previewUrls = [];
@@ -26,10 +27,20 @@ export function createImageViews({api, multiview, blocked = () => false, context
     guidance: Math.min(8, Math.max(1, Number(byId('viewsGuidance')?.value) || 4)),
   });
   const context = () => String(contextKey()) + '|' + multiview.generationContext;
-  const capture = () => ({source: multiview.frontFile, angle: angle(), context: context(),
-    inference: inference(), revision: multiview.referenceRevision});
-  const matches = batch => Boolean(batch && multiview.active && multiview.frontFile === batch.source
-    && angle() === batch.angle && context() === batch.context && multiview.referenceRevision === batch.revision
+  const suppliedFiles = () => Object.fromEntries(allRoles
+    .map(role => [role, multiview.referenceFile(role)]).filter(([, file]) => file));
+  const capture = () => {
+    const supplied = suppliedFiles();
+    return {source: supplied.front || Object.values(supplied)[0] || null, supplied,
+      suppliedRoles: Object.keys(supplied),
+      missingRoles: allRoles.filter(role => !supplied[role]),
+      angle: angle(), context: context(), inference: inference(),
+      revision: multiview.referenceRevision};
+  };
+  const matches = batch => Boolean(batch && multiview.active
+    && batch.suppliedRoles.every(role => multiview.referenceFile(role) === batch.supplied[role])
+    && batch.missingRoles.every(role => !multiview.referenceFile(role) || batch.appliedRoles?.includes(role))
+    && angle() === batch.angle && context() === batch.context
     && JSON.stringify(inference()) === JSON.stringify(batch.inference));
   const current = op => operation === op && op.epoch === epoch && matches(op);
 
@@ -50,18 +61,21 @@ export function createImageViews({api, multiview, blocked = () => false, context
     const selected = choices.filter(choice => choice.checked).map(choice => choice.dataset.role);
     applyButton.disabled = !selected.length || !matches(completed) || blocked();
     applyButton.textContent = selected.length ? `Use ${selected.length} selected ${selected.length === 1 ? 'view' : 'views'}` : 'Use selected views';
-    const replacing = selected.filter(role => multiview.referenceFile(role));
+    const replacing = selected.filter(role => completed?.supplied[role]);
     byId('viewsReplacementNotice').textContent = replacing.length
       ? 'Applying these views replaces the current ' + replacing.map(role => names[role].toLowerCase()).join(', ') + ' references.'
-      : 'Only the selected views will be added. Your original front image is kept.';
+      : 'Only the selected generated views will be added. Supplied views are kept unchanged.';
   }
   function render() {
     controls.hidden = !multiview.active;
     const busy = Boolean(operation);
-    generate.textContent = (completed ? 'Generate new views' : 'Generate views')
+    const suppliedCount = allRoles.filter(role => multiview.referenceFile(role)).length;
+    const missingCount = allRoles.length - suppliedCount;
+    generate.textContent = (completed ? 'Generate remaining views again' : 'Generate remaining views')
       + (availability?.credit_cost ? ` · ${availability.credit_cost} credit` : '');
-    generate.disabled = busy || blocked() || !multiview.active || !multiview.frontFile || !availability?.ready;
-    generate.title = !multiview.frontFile ? 'Add a front image first.'
+    generate.disabled = busy || blocked() || !multiview.active || !suppliedCount || !missingCount || !availability?.ready;
+    generate.title = !suppliedCount ? 'Add at least one reference view first.'
+      : !missingCount ? 'All four reference views are already supplied.'
       : !availability?.ready ? availability?.message || 'Checking view generation availability…' : '';
     cancel.hidden = !busy;
     cancel.disabled = Boolean(operation?.cancelling);
@@ -70,7 +84,7 @@ export function createImageViews({api, multiview, blocked = () => false, context
     progress.hidden = !busy;
     byId('viewsGenerationHelp').textContent = availability && !availability.ready
       ? availability.message || 'Install the UltraTex component to generate views.'
-      : 'Create left, back and right views from your original front image, then choose which ones to use.';
+      : 'Add one or more reference views. Only the missing views are generated, conditioned on every supplied view, then you choose which generated views to use.';
     renderSelection();
   }
   async function cancelId(id) {
@@ -83,7 +97,7 @@ export function createImageViews({api, multiview, blocked = () => false, context
     byId('viewsZoomImage').removeAttribute('src');
     for (const url of previewUrls) URL.revokeObjectURL(url);
     previewUrls = [];
-    for (const id of ['viewsPreviewFront', ...roles.map(role => 'viewsPreview' + names[role])]) byId(id).removeAttribute('src');
+    for (const id of allRoles.map(role => 'viewsPreview' + names[role])) byId(id).removeAttribute('src');
   }
   function clearCompleted() {
     completed = null;
@@ -113,12 +127,13 @@ export function createImageViews({api, multiview, blocked = () => false, context
     if (result.source_sha256 !== op.hash || result.source_token !== op.token || Number(result.side_angle) !== op.angle) {
       throw new Error('These generated views do not match the current front image and angle. Generate them again.');
     }
-    if (!Array.isArray(result.views) || result.views.length !== 3 || new Set(result.views.map(view => view.role)).size !== 3
-        || !roles.every(role => result.views.some(view => view.role === role))) throw new Error('The generated view set is incomplete.');
+    if (!Array.isArray(result.views) || result.views.length !== op.missingRoles.length
+        || new Set(result.views.map(view => view.role)).size !== op.missingRoles.length
+        || !op.missingRoles.every(role => result.views.some(view => view.role === role))) throw new Error('The generated view set is incomplete.');
     const files = Object.fromEntries(await Promise.all(result.views.map(async view => {
       const expected = `/api/image-views/${encodeURIComponent(op.id)}/image/${view.role}`;
       const url = new URL(view.image_url, location.origin);
-      const azimuth = {left: op.angle, back: 180, right: -op.angle}[view.role];
+      const azimuth = {front: 0, left: op.angle, back: 180, right: -op.angle}[view.role];
       if (url.origin !== location.origin || url.pathname !== expected || url.searchParams.get('source_sha256') !== op.hash
           || Number(view.azimuth) !== azimuth || view.width !== 768 || view.height !== 768) throw new Error('Invalid generated view reference.');
       const response = await fetchImage(url.href, {credentials: 'same-origin', cache: 'no-store'});
@@ -127,12 +142,12 @@ export function createImageViews({api, multiview, blocked = () => false, context
       if (!blob.size || blob.size > 25 * 1024 * 1024 || blob.type.split(';')[0] !== 'image/png') throw new Error('A generated view is invalid.');
       const bytes = await blob.arrayBuffer();
       if (view.output_sha256 !== await referenceDigest(bytes)) throw new Error('A generated view failed its integrity check.');
-      return [view.role, new File([bytes], `${op.source.name.replace(/\.[^.]+$/, '')}-${view.role}.png`, {type: 'image/png'})];
+      return [view.role, new File([bytes], `generated-${view.role}.png`, {type: 'image/png'})];
     })));
     if (!current(op)) return;
     operation = null;
     completed = {...op, files};
-    message('Views ready to review. Choose the views you want before applying them.');
+    message('Generated views ready to review. Supplied views are marked and kept unchanged.');
     changed();
     openPreview();
   }
@@ -167,13 +182,20 @@ export function createImageViews({api, multiview, blocked = () => false, context
     operation = op;
     changed();
     progress.value = 0;
-    message('Preparing the front reference…');
+    message('Preparing the supplied reference views…');
     render();
     try {
-      op.hash = await referenceDigest(await op.source.arrayBuffer());
+      op.hashes = {};
+      for (const role of op.suppliedRoles) op.hashes[role] = await referenceDigest(await op.supplied[role].arrayBuffer());
+      op.hash = op.hashes.front || op.hashes[op.suppliedRoles[0]];
       if (!current(op)) return;
       const form = new FormData();
-      form.set('image', op.source); form.set('source_sha256', op.hash); form.set('source_token', op.token); form.set('side_angle', String(op.angle));
+      for (const role of op.suppliedRoles) {
+        form.set(role + '_image', op.supplied[role]);
+        form.set(role + '_sha256', op.hashes[role]);
+      }
+      form.set('supplied_roles', op.suppliedRoles.join(','));
+      form.set('source_sha256', op.hash); form.set('source_token', op.token); form.set('side_angle', String(op.angle));
       form.set('inference_prompt', op.inference.prompt); form.set('negative_prompt', op.inference.negative);
       form.set('mirror', String(op.inference.mirror)); form.set('steps', String(op.inference.steps));
       form.set('guidance', String(op.inference.guidance));
@@ -187,7 +209,7 @@ export function createImageViews({api, multiview, blocked = () => false, context
         return;
       }
       if (!op.id || result.source_sha256 !== op.hash || result.source_token !== op.token || Number(result.side_angle) !== op.angle) {
-        throw new Error('The view request could not be linked to this front image and angle.');
+        throw new Error('The view request could not be linked to these supplied views and angle.');
       }
       await poll(op);
     } catch (error) {
@@ -214,14 +236,18 @@ export function createImageViews({api, multiview, blocked = () => false, context
     sync();
     if (!matches(completed) || blocked()) return;
     clearPreview();
-    const files = [completed.source, ...roles.map(role => completed.files[role])];
+    const files = allRoles.map(role => completed.supplied[role] || completed.files[role]);
     previewUrls = files.map(file => URL.createObjectURL(file));
-    byId('viewsPreviewFront').src = previewUrls[0];
-    roles.forEach((role, index) => {
-      byId('viewsPreview' + names[role]).src = previewUrls[index + 1];
-      byId('viewsAngle' + names[role]).textContent = (role === 'back' ? 180 : role === 'left' ? completed.angle : -completed.angle) + '° requested';
+    allRoles.forEach((role, index) => {
+      byId('viewsPreview' + names[role]).src = previewUrls[index];
+      const supplied = Boolean(completed.supplied[role]);
+      byId('viewsAngle' + names[role]).textContent = supplied
+        ? 'Supplied · kept unchanged'
+        : 'Generated · ' + ({front: 0, back: 180, left: completed.angle, right: -completed.angle}[role]) + '° requested';
+      const choice = byId('useGenerated' + names[role]);
+      choice.checked = false;
+      choice.disabled = supplied;
     });
-    choices.forEach(choice => { choice.checked = false; });
     renderSelection();
     dialog.showModal();
   }
@@ -233,13 +259,13 @@ export function createImageViews({api, multiview, blocked = () => false, context
     const batch = completed;
     applying = true;
     try {
-      if (!multiview.applyGeneratedViews(selected, {source: batch.source, angle: batch.angle, revision: batch.revision})) {
+      if (!multiview.applyGeneratedViews(selected, {source: batch.source, supplied: batch.supplied, angle: batch.angle, revision: batch.revision})) {
         invalidate('The references changed. Generate matching views again.');
         return;
       }
-      completed = {...batch, ...capture()};
+      completed = {...batch, appliedRoles: Object.keys(selected)};
       dialog.close();
-      message(`${Object.keys(selected).length} selected ${Object.keys(selected).length === 1 ? 'view applied' : 'views applied'}. Your front image is kept.`);
+      message(`${Object.keys(selected).length} selected generated ${Object.keys(selected).length === 1 ? 'view applied' : 'views applied'}. Supplied views are kept unchanged.`);
     } finally { applying = false; render(); changed(); }
   }
   generate.addEventListener('click', () => void start());
@@ -247,11 +273,11 @@ export function createImageViews({api, multiview, blocked = () => false, context
   preview.addEventListener('click', openPreview);
   discardButton.addEventListener('click', () => { invalidate('Generated previews discarded. Your references are kept.'); render(); });
   byId('closeViewsPreview').addEventListener('click', () => dialog.close());
-  for (const role of ['front', ...roles]) {
-    const name = role === 'front' ? 'Front' : names[role];
+  for (const role of allRoles) {
+    const name = names[role];
     byId('enlargeViews' + name).addEventListener('click', () => {
       byId('viewsZoomImage').src = byId('viewsPreview' + name).src;
-      byId('viewsZoomTitle').textContent = role === 'front' ? 'Original front reference' : names[role] + ' generated view';
+      byId('viewsZoomTitle').textContent = names[role] + (completed?.supplied[role] ? ' supplied view' : ' generated view');
       byId('viewsZoomDialog').showModal();
     });
   }
